@@ -1,0 +1,31 @@
+sparx_base_node:
+  ros__parameters:
+    serial_port: "/dev/ttyUSB0"
+    baud_rate: 115200
+
+    cmd_vel_topic: "/cmd_vel"
+    command_rate_hz: 20.0
+    cmd_vel_timeout_sec: 0.35
+
+    # Twist values at or above these become full command.
+    # Example: linear.x=0.25 with max_linear_x=0.5 becomes 50% throttle.
+    max_linear_x: 0.5
+    max_angular_z: 1.5
+
+    max_throttle_cmd: 1000
+    max_steering_cmd: 1000
+
+    linear_deadzone: 0.01
+    angular_deadzone: 0.01
+
+    invert_throttle: false
+    invert_steering: false
+
+    configure_esp_on_start: true
+    arm_on_start: true
+    esp_timeout_ms: 300
+    esp_max_throttle_us: 500
+    esp_max_steer_us: 500
+
+    publish_serial_rx: true
+    log_serial_rx: false
