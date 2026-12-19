@@ -1,0 +1,35 @@
+# Robot software source layout
+
+This consolidation branch stages the robot code. Existing deployed services remain unchanged.
+
+- ros2_ws/src/sparx_base: legacy ROS velocity bridge.
+- ros2_ws/src/sparx_description: robot description and CAD exports.
+- firmware/esp32-motor: PlatformIO firmware.
+- pi_guard: staged exclusive motor writer from Studio V2.
+- deployment: existing service supervisor and staged guard unit.
+
+Source revisions: sparx-ros2 e3ccb760d0bf9c3cf0c1f5cdb9a4f6f683bdd533, sparx_description d906b17655b90ba8d56cfab279e50175b25f3b3e, motorDriver 362bfe7624da610afd1001125c3615adafe14581. The guard is copied from the local Studio V2 checkout. Original repositories remain intact. Imported files retain their content; their individual Git histories remain in the original repositories. Check local modifications in source repositories before release.
+
+## Movement
+
+The legacy bridge accepts /cmd_vel and can arm automatically. Studio V2 uses an authenticated TLS connection to the standalone Pi guard, which exclusively writes serial commands to the ESP32. Studio live driving is disabled until provisioned. The guard currently has no ROS command subscriber. There is no autonomous Nav2 integration yet.
+
+For autonomy, implement and test an onboard adapter from Nav2 velocity output to the same guarded authority protocol. Use separate input topics for manual and autonomous requests and one arbiter. Never run the legacy bridge alongside the guard. A fresh command, valid lease, explicit mode and safety checks are required at the final writer. Nav2 goal and pause handling remain separate from velocity transport. Hardware stop remains independent.
+
+## Building without activation
+
+On a Jazzy Linux host with colcon and the package dependencies installed, from this repository:
+
+    source /opt/ros/jazzy/setup.bash
+    colcon build --base-paths ros2_ws/src --symlink-install --packages-select sparx_base sparx_description
+    source ros2_ws/install/setup.bash
+
+Build firmware with PlatformIO in firmware/esp32-motor using pio run. This does not flash the ESP32. Review dependencies and pin tool versions before a release.
+
+Sensor vendor drivers are still external dependencies. Existing deployment/install.py targets the original home workspace paths and is not a fresh-machine installer. Do not rerun it against the consolidated workspace until paths and calibration have been reviewed.
+
+## Deployment
+
+Use a reviewed release commit, build in a separate checkout and preserve the current runtime and configuration. Stage and test before activating units. Follow Studio V2_DEPLOYMENT.md for the guard migration, private identities, exclusive serial access, power isolation and rollback. Do not install the guard service alone. Hardware validation is outstanding.
+
+No automatic pull, service restart or firmware flashing is configured. After release review, a manual update should fetch a named tag, build in a new directory, run checks and activate under supervision. Keep the previous release available for rollback. Never resume motion automatically after an update.

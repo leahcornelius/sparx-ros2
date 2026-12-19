@@ -1,0 +1,22 @@
+[Unit]
+Description=SparX Studio exclusive motor guard
+Conflicts=sparx-base.service
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/sparx-guard/enable.json
+
+[Service]
+User=sparx-guard
+WorkingDirectory=/opt/sparx-guard
+ExecStart=/usr/bin/python3 -m pi_guard.service
+StateDirectory=sparx-guard
+StateDirectoryMode=0700
+Restart=no
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
