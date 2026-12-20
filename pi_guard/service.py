@@ -110,15 +110,21 @@ class SerialPeer:
                 raise OSError("ESP line exceeds size limit")
         raise OSError("Incomplete ESP line" if pending else "ESP timeout")
 
-    def exchange(self, command, *, timeout=0.04):
+    def exchange(self, command, *, timeout=0.04, target=None):
         payload = ((command + "\n" if command else "") + "STATUS\n").encode()
         end = time.monotonic() + timeout
         if self.port.write(payload) != len(payload):
             raise OSError("Short serial write")
         ack = None
+        # A timed-out reply may arrive ahead of a retry. Only accept STATUS
+        # following the current shutdown command's exact sequence number.
         while time.monotonic() < end:
             line = self.read(end)
             if not line or line.startswith("TEL "):
+                continue
+            if target and ack is None and line != target and line.startswith(("OK ", "STATUS ")):
+                print(f"Shutdown: skipped out-of-sequence reply waiting for {target}",
+                      file=sys.stderr, flush=True)
                 continue
             if line.startswith("OK ") and not ack:
                 ack = line
@@ -189,8 +195,7 @@ async def run_guard(guard, folder, host, port, finished):
         task.cancel()
         if server is not None:
             server.close()
-        guard.halt("Shutting down")
-        confirmed = guard.info(None)["confirmed"]
+        confirmed = guard.shutdown()
         print("Shutdown: disarmed and neutral" if confirmed else
               "Shutdown: disarm unconfirmed", file=sys.stderr, flush=True)
         await asyncio.gather(task, return_exceptions=True)

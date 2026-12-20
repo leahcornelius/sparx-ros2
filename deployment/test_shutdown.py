@@ -14,7 +14,7 @@ class Peer:
         self.commands = []
         self.ms = 0
 
-    def exchange(self, command):
+    def exchange(self, command, *, timeout=0.04, target=None):
         self.ms += 1
         ack = None
         if command:
@@ -24,6 +24,57 @@ class Peer:
 
 
 class ShutdownTests(unittest.IsolatedAsyncioTestCase):
+    def test_delayed_fragment_and_late_reply_after_timeout(self):
+        class Port:
+            now = 0.0
+            lines = []
+            sent = []
+
+            def write(self, payload):
+                cmd = payload.decode().splitlines()[0]
+                self.sent.append(cmd)
+                seq = int(cmd.split()[1])
+                self.lines.extend([(0.17 if seq == 4 else 0.03, f"OK {seq}\n".encode()),
+                                   (0.03, b"STAT"),
+                                   (0.02, f"US {seq} 0 0 0 0 1500 1500 0 300 500 500 0 0 0\n".encode())])
+                return len(payload)
+
+            def read_until(self, delimiter, size):
+                delay, data = self.lines.pop(0)
+                self.now += delay
+                return data
+
+        port = Port()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(service.time, "monotonic", lambda: port.now):
+            guard = service.Guard(Peer(), Path(tmp) / "state", clock=lambda: port.now)
+            guard.peer = service.SerialPeer.__new__(service.SerialPeer)
+            guard.peer.port = port
+            self.assertTrue(guard.shutdown())
+            self.assertEqual(port.sent, ["STOP 3", "ARM 4 0", "STOP 5", "ARM 6 0"])
+            self.assertTrue(guard.policy["stop"])
+
+    def test_repeated_armed_status_never_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            peer = Peer()
+            guard = service.Guard(peer, Path(tmp) / "state")
+            original = peer.exchange
+            def armed(command, **kwargs):
+                ack, status = original(command, **kwargs)
+                return ack, status.replace(" 0 0 0 0 1500", " 1 0 0 0 1500")
+            peer.exchange = armed
+            self.assertFalse(guard.shutdown())
+            self.assertEqual(peer.commands[2:], ["STOP 3", "ARM 4 0", "STOP 5", "ARM 6 0",
+                                                 "STOP 7", "ARM 8 0"])
+            self.assertIsNone(guard.owner)
+
+    def test_storage_fault_remains_a_failure_after_disarm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            peer = Peer()
+            guard = service.Guard(peer, Path(tmp) / "state")
+            guard.failed_storage = True
+            self.assertFalse(guard.shutdown())
+            self.assertEqual(peer.commands[-1], "ARM 4 0")
+
     async def test_connected_observer_and_late_claim(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

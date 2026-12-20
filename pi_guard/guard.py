@@ -4,6 +4,7 @@ import json
 import math
 import os
 import secrets
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -146,36 +147,71 @@ class Guard:
             os.close(fd)
         self.policy = updated
 
-    def exchange(self, command="", args="", expected=None):
+    def exchange(self, command="", args="", expected=None, *, shutdown=False):
         start = self.clock()
         line = None
         if command:
             self.seq += 1
             line = f"{command} {self.seq} {args}".strip()
-        ack, status = self.peer.exchange(line)
+        if shutdown:
+            if (command, args) not in (("STOP", ""), ("ARM", "0")):
+                raise ValueError("Only stop and disarm may use shutdown timing")
+            ack, status = self.peer.exchange(line, timeout=0.15, target=f"OK {self.seq}")
+        else:
+            ack, status = self.peer.exchange(line)
         if line and ack != f"OK {self.seq}":
             raise OSError("Missing ESP acknowledgement")
         fb = parse_status(status, self.cfg)
-        if self.clock() - start > 0.05 or (
-            self.last_ms is not None and fb["ms"] < self.last_ms
-        ):
-            raise OSError("Stale response or ESP reset")
+        if self.clock() - start > (0.16 if shutdown else 0.05):
+            raise OSError("Stale response")
+        if self.last_ms is not None and fb["ms"] < self.last_ms:
+            raise OSError("ESP clock moved backwards")
         if fb["ms"] == self.last_ms and start - self.last_status > 0.025:
             raise OSError("Frozen STATUS clock")
         self.last_status = start
         self.last_ms = fb["ms"]
         if expected is not None and (fb["armed"], fb["output"]) != expected:
-            raise OSError("Unexpected motor state")
+            raise OSError(f"Unexpected motor state: armed={fb['armed']} output={fb['output']}")
         if fb["failsafe"] or (fb["armed"] and fb["age"] > 210):
             raise OSError("Failsafe or expired motor command")
         self.feedback, self.at = fb, start
 
-    def halt(self, reason):
+    def revoke(self, reason):
         self.owner = None
         self.held = self.armed = self.neutral = False
         self.output = ZERO
         self.reason = reason
         self.feedback = None
+
+    def shutdown(self):
+        """Called only after the listener and client commands have been fenced."""
+        self.revoke("Shutting down")
+        for attempt in range(1, 4):
+            complete = True
+            for cmd, arg, expected in (("STOP", "", None), ("ARM", "0", (False, ZERO))):
+                start = self.clock()
+                try:
+                    self.exchange(cmd, arg, expected, shutdown=True)
+                    fb = self.feedback
+                    if fb["output"] != ZERO:
+                        raise OSError(f"Non-neutral output {fb['output']}")
+                    result = f"OK armed={fb['armed']} output={fb['output']} ms={fb['ms']}"
+                except (OSError, ValueError) as exc:
+                    complete = False
+                    self.feedback = None
+                    result = f"{type(exc).__name__}: {exc}"
+                elapsed = (self.clock() - start) * 1000
+                print(f"Shutdown {attempt}/3 {cmd} {self.seq} {arg}: {result} ({elapsed:.1f} ms)",
+                      file=sys.stderr, flush=True)
+            if self.failed_storage:
+                print("Shutdown: interlock storage fault", file=sys.stderr, flush=True)
+                return False
+            if complete and self.info(None)["confirmed"]:
+                return True
+        return False
+
+    def halt(self, reason):
+        self.revoke(reason)
         try:
             self.exchange("STOP")
         except (OSError, ValueError):
