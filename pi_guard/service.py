@@ -164,18 +164,40 @@ async def main():
             port.rts = False
         peer = SerialPeer(port, cfg)
         guard = Guard(peer, Path("/var/lib/sparx-guard/interlock.json"), cfg=cfg)
-        task = asyncio.create_task(watchdog(guard))
         loop = asyncio.get_running_loop()
         finished = asyncio.Event()
         loop.add_signal_handler(signal.SIGTERM, finished.set)
-        task.add_done_callback(lambda _: finished.set())
         try:
-            server = await serve(guard, folder, options["listen"], 9443)
-            async with server:
-                await finished.wait()
+            await run_guard(guard, folder, options["listen"], 9443, finished)
         finally:
-            task.cancel()
-            guard.halt("Shutting down")
+            loop.remove_signal_handler(signal.SIGTERM)
+
+
+async def run_guard(guard, folder, host, port, finished):
+    server = None
+    task = asyncio.create_task(watchdog(guard))
+    task.add_done_callback(lambda _: finished.set())
+    try:
+        server = await serve(guard, folder, host, port, finished)
+        await finished.wait()
+        if task.done():
+            task.result()
+            raise RuntimeError("Guard watchdog exited")
+    finally:
+        # Fence late client replies before the final serial commands.
+        finished.set()
+        task.cancel()
+        if server is not None:
+            server.close()
+        guard.halt("Shutting down")
+        confirmed = guard.info(None)["confirmed"]
+        print("Shutdown: disarmed and neutral" if confirmed else
+              "Shutdown: disarm unconfirmed", file=sys.stderr, flush=True)
+        await asyncio.gather(task, return_exceptions=True)
+        if server is not None:
+            await asyncio.wait_for(server.wait_closed(), timeout=4)
+        if not confirmed:
+            raise RuntimeError("Shutdown disarm unconfirmed")
 
 
 if __name__ == "__main__":
