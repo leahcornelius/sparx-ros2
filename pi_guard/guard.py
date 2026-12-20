@@ -312,11 +312,17 @@ class Guard:
             and self.policy["stop"]
             and msg.get("confirm") == "RESET STOP"
         ):
-            if self.failed_storage or not self.info(client)["confirmed"]:
+            if (
+                self.failed_storage
+                or self.owner is not None
+                or self.armed
+                or self.output != ZERO
+                or self.clock() - self.at >= FRESH
+                or not self.info(client)["confirmed"]
+            ):
                 raise ValueError("Verify disarm first")
-            self.halt("Reset · claim and arm separately")
-            if self.feedback:
-                self.persist(stop=False)
+            self.persist(stop=False)
+            self.reason = "Reset · claim and arm separately"
             return
         if self.policy["stop"]:
             raise ValueError("Software stop latched")

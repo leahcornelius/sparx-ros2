@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from pi_guard import service, transport
+from pi_guard.guard import Channel
 
 
 class Peer:
@@ -24,6 +25,22 @@ class Peer:
 
 
 class ShutdownTests(unittest.IsolatedAsyncioTestCase):
+    def test_reset_uses_fresh_verified_neutral_without_second_serial_disarm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            peer = Peer()
+            guard = service.Guard(peer, Path(tmp) / "state")
+            channel = Channel(guard)
+            challenge = channel.challenge()
+            self.assertTrue(challenge["stop"])
+            self.assertTrue(challenge["confirmed"])
+            commands = list(peer.commands)
+            channel.accept(dict(nonce=challenge["nonce"], seq=challenge["seq"],
+                                action="reset", confirm="RESET STOP"))
+            self.assertFalse(guard.policy["stop"])
+            self.assertFalse(guard.armed)
+            self.assertIsNone(guard.owner)
+            self.assertEqual(peer.commands, commands)
+
     def test_delayed_fragment_and_late_reply_after_timeout(self):
         class Port:
             now = 0.0
