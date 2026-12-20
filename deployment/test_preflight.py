@@ -13,6 +13,27 @@ from pi_guard import service
 
 
 class PreflightTests(unittest.TestCase):
+    def test_recovery_message_requires_fresh_verified_neutral(self):
+        class Peer:
+            def exchange(self, command):
+                if command:
+                    raise OSError("lost acknowledgement")
+                return None, "STATUS 42 0 0 0 0 1500 1500 0 300 500 500 0 0 0"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            now = 0
+            guard = service.Guard(Peer(), Path(tmp) / "stop.json", lambda: now)
+            self.assertIn("unconfirmed", guard.info("watch")["reason"])
+            now = 0.12
+            guard.tick()
+            state = guard.info("watch")
+            self.assertIn("restored", state["reason"])
+            self.assertTrue(state["confirmed"] and state["stop"])
+            self.assertIsNone(state["owner"])
+            now = 0.5
+            self.assertFalse(guard.info("watch")["confirmed"])
+            self.assertIn("unconfirmed", guard.info("watch")["reason"])
+
     def test_fragmented_setup_can_take_longer_than_live_exchange(self):
         class Port:
             now = 0.0

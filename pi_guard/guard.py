@@ -13,6 +13,7 @@ FRESH = 0.150
 LEASE = 0.210
 TICK = 0.020
 ZERO = (0, 0)
+DISARM_UNKNOWN = "Disarm unconfirmed · check ESP link"
 CONFIRM = "ALLOW VERIFIED BOOT"
 
 
@@ -183,7 +184,7 @@ class Guard:
             self.exchange("ARM", "0", (False, ZERO))
         except (OSError, ValueError):
             self.feedback = None
-            self.reason = "Disarm unconfirmed · check ESP link"
+            self.reason = DISARM_UNKNOWN
 
     def tick(self):
         now = self.clock()
@@ -225,6 +226,12 @@ class Guard:
     def info(self, client):
         age = self.clock() - self.at
         fb = self.feedback if age < LEASE else None
+        confirmed = bool(
+            not self.failed_storage and fb and not fb["armed"] and fb["output"] == ZERO
+        )
+        reason = self.reason
+        if reason == DISARM_UNKNOWN and confirmed:
+            reason = "ESP feedback restored · disarmed and neutral"
         return dict(
             owner=self.owner[:6] if self.owner else None,
             mine=self.owner == client,
@@ -237,14 +244,9 @@ class Guard:
             held=self.held,
             stop=self.policy["stop"],
             storageFault=self.failed_storage,
-            confirmed=bool(
-                not self.failed_storage
-                and fb
-                and not fb["armed"]
-                and fb["output"] == ZERO
-            ),
+            confirmed=confirmed,
             manual=self.policy["require_arming_after_boot"],
-            reason=self.reason,
+            reason=reason,
         )
 
     def handle(self, client, msg):
