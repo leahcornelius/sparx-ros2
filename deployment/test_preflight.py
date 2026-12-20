@@ -13,6 +13,27 @@ from pi_guard import service
 
 
 class PreflightTests(unittest.TestCase):
+    def test_fragmented_setup_can_take_longer_than_live_exchange(self):
+        class Port:
+            now = 0.0
+            chunks = [b"BOOT SPARX_ESP32_SERIAL_DRIVE 1.0\n", b"READY\n"]
+
+            def write(self, payload):
+                seq = payload.split()[1]
+                self.chunks.extend([b"OK " + seq + b"\n", b"STAT",
+                                    b"US 20 0 0 0 0 1500 1500 0 300 500 500 0 0 0\n"])
+                return len(payload)
+
+            def read_until(self, delimiter, size):
+                self.now += 0.025
+                return self.chunks.pop(0)
+
+        port = Port()
+        with patch.object(service.time, "monotonic", lambda: port.now):
+            peer = service.SerialPeer(port, service.Calibration())
+            with self.assertRaisesRegex(OSError, "Incomplete ESP line"):
+                peer.exchange("STOP 42")
+
     def test_legacy_requires_permanent_mask_and_inactive_service(self):
         masked = "LoadState=masked\nActiveState=inactive\nMainPID=0\n"
         with tempfile.TemporaryDirectory() as tmp:

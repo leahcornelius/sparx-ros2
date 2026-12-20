@@ -65,7 +65,7 @@ class SerialPeer:
             ],
             10000001,
         ):
-            ack, status = self.exchange(cmd.format(n))
+            ack, status = self.exchange(cmd.format(n), timeout=0.5)
             if ack != f"OK {n}":
                 raise OSError("ESP setup rejected")
         state = parse_status(status, cfg)
@@ -110,9 +110,9 @@ class SerialPeer:
                 raise OSError("ESP line exceeds size limit")
         raise OSError("Incomplete ESP line" if pending else "ESP timeout")
 
-    def exchange(self, command):
+    def exchange(self, command, *, timeout=0.04):
         payload = ((command + "\n" if command else "") + "STATUS\n").encode()
-        end = time.monotonic() + 0.04
+        end = time.monotonic() + timeout
         if self.port.write(payload) != len(payload):
             raise OSError("Short serial write")
         ack = None
