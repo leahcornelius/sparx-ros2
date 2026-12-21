@@ -45,7 +45,12 @@ prepare)
     (cd "$base" && old)
     cd "$base/new"
     for f in guard.py service.py; do
-        curl -fsSL --max-time 30 --retry 2 "https://raw.githubusercontent.com/leahcornelius/sparx-ros2/$rev/pi_guard/$f" -o "$f"
+        if [[ -n ${2:-} ]]; then
+            test -f "$2/$f"
+            install -m 0600 "$2/$f" "$f"
+        else
+            curl -fsSL --max-time 30 --retry 2 "https://raw.githubusercontent.com/leahcornelius/sparx-ros2/$rev/pi_guard/$f" -o "$f"
+        fi
     done
     new
     python3 -m py_compile guard.py service.py
