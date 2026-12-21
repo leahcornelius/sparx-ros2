@@ -22,15 +22,15 @@ async def watchdog(guard):
         guard.tick()
 
 
-async def dialog(guard, send, receive):
+async def dialog(guard, send, receive, stopping=None):
     channel = Channel(guard)
     error = ""
     try:
-        while True:
+        while stopping is None or not stopping.is_set():
             start = guard.clock()
             await asyncio.wait_for(send(json.dumps(channel.challenge(error))), 0.1)
             payload = await asyncio.wait_for(receive(), 0.35)
-            if not payload or len(payload) > 1024:
+            if (stopping is not None and stopping.is_set()) or not payload or len(payload) > 1024:
                 break
             data = json.loads(payload)
             if type(data) != dict:
@@ -45,14 +45,14 @@ async def dialog(guard, send, receive):
         channel.close()
 
 
-async def serve(guard, folder, host, port):
+async def serve(guard, folder, host, port, stopping=None):
     async def connected(reader, writer):
         async def send(data):
             writer.write(data.encode() + b"\n")
             await writer.drain()
 
         try:
-            await dialog(guard, send, reader.readline)
+            await dialog(guard, send, reader.readline, stopping)
         except (OSError, ValueError, TimeoutError):
             pass
         finally:
@@ -65,6 +65,7 @@ async def serve(guard, folder, host, port):
         ssl=context(folder, True),
         limit=1024,
         ssl_handshake_timeout=2,
+        ssl_shutdown_timeout=1,
     )
 
 

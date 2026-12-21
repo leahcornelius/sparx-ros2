@@ -5,8 +5,12 @@ import fcntl
 import json
 import os
 import signal
+import stat
+import subprocess
+import sys
 import termios
 import time
+from collections import deque
 from dataclasses import fields
 from pathlib import Path
 
@@ -16,6 +20,20 @@ from .guard import ZERO, Calibration, Guard, parse_status
 from .transport import serve, watchdog
 
 DEVICE = "/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0"
+LEGACY_UNIT = Path("/etc/systemd/system/sparx-base.service")
+
+
+def require_legacy_mask():
+    result = subprocess.run(
+        ["/usr/bin/systemctl", "--no-pager", "show",
+         "--property=LoadState,ActiveState,MainPID", "sparx-base.service"],
+        check=True, capture_output=True, text=True, timeout=5,
+    )
+    state = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    if state != {"LoadState": "masked", "ActiveState": "inactive", "MainPID": "0"} or not (
+        LEGACY_UNIT.is_symlink() and LEGACY_UNIT.readlink() == Path("/dev/null")
+    ):
+        raise RuntimeError("Legacy base must be inactive and persistently masked")
 
 
 def migrate(path):
@@ -37,16 +55,9 @@ def migrate(path):
 class SerialPeer:
     def __init__(self, port, cfg):
         self.port = port
-        deadline = time.monotonic() + 4
-        boot = False
-        while time.monotonic() < deadline:
-            line = self.read()
-            if line == "BOOT SPARX_ESP32_SERIAL_DRIVE 1.0":
-                boot = True
-            if line == "READY":
-                break
-        if not boot or line != "READY":
-            raise OSError("No verified firmware boot")
+        self.pending = bytearray()
+        print("Serial open. Waiting for ESP32 BOOT and READY.", file=sys.stderr, flush=True)
+        self.wait_for_boot()
         for n, cmd in enumerate(
             [
                 "ARM {} 0",
@@ -56,31 +67,80 @@ class SerialPeer:
             ],
             10000001,
         ):
-            ack, status = self.exchange(cmd.format(n))
+            ack, status = self.exchange(cmd.format(n), timeout=0.5)
             if ack != f"OK {n}":
                 raise OSError("ESP setup rejected")
         state = parse_status(status, cfg)
         if state["armed"] or state["failsafe"] or state["output"] != ZERO:
             raise OSError("Neutral disarm not confirmed")
+        print("ESP32 startup verified: disarmed and neutral.", file=sys.stderr, flush=True)
 
-    def read(self):
-        data = self.port.read_until(b"\n", 128)
-        if data and not data.endswith(b"\n"):
-            raise OSError("Incomplete ESP line")
-        return data.decode("ascii").strip()
+    def wait_for_boot(self):
+        deadline = time.monotonic() + 15
+        pending = bytearray()
+        oversized = False
+        boot = False
+        while time.monotonic() < deadline:
+            chunk = self.port.read_until(b"\n", 128)
+            if len(pending) + len(chunk) > 128:
+                oversized = True
+                pending.clear()
+            if not oversized:
+                pending.extend(chunk)
+            if not chunk.endswith(b"\n"):
+                continue
+            if not oversized:
+                line = bytes(pending).strip()
+                if line.startswith(b"BOOT "):
+                    boot = line == b"BOOT SPARX_ESP32_SERIAL_DRIVE 1.0"
+                elif line == b"READY":
+                    if boot:
+                        return
+                    raise OSError("READY received without verified firmware boot")
+            pending.clear()
+            oversized = False
+        raise OSError("No verified firmware boot")
 
-    def exchange(self, command):
+    def read(self, deadline):
+        # Preserve split frames across deadlines, including partial TEL lines.
+        pending = self.pending
+        while time.monotonic() < deadline:
+            end = pending.find(b"\n") + 1
+            if end:
+                line = pending[:end]
+                del pending[:end]
+                return line.decode("ascii").strip()
+            if len(pending) == 128:
+                pending.clear()
+                raise OSError("ESP line exceeds size limit")
+            # Drain available bytes in batches. Only block for one byte when
+            # empty (pyserial read_until otherwise reads one byte per call).
+            pending.extend(self.port.read(min(128 - len(pending), self.port.in_waiting or 1)))
+        raise OSError("Incomplete ESP line" if pending else "ESP timeout")
+
+    def exchange(self, command, *, timeout=0.04, target=None):
+        self.trace = deque(maxlen=8)
+        self.skipped = 0
+        if command:
+            target = "OK " + command.split()[1]
         payload = ((command + "\n" if command else "") + "STATUS\n").encode()
-        end = time.monotonic() + 0.04
+        end = time.monotonic() + timeout
         if self.port.write(payload) != len(payload):
             raise OSError("Short serial write")
         ack = None
+        # Firmware emits OK before STATUS in FIFO order. A previous timeout
+        # can leave any number of complete replies ahead of our OK.
         while time.monotonic() < end:
-            line = self.read()
+            line = self.read(end)
+            self.trace.append(line[:100])
             if not line or line.startswith("TEL "):
                 continue
-            if line.startswith("OK ") and not ack:
+            if line.startswith("ERR "):
+                raise OSError("ESP rejected command")
+            if target and ack is None and line == target:
                 ack = line
+            elif target and ack is None and line.startswith(("OK ", "STATUS ")):
+                self.skipped += 1
             elif line.startswith("STATUS "):
                 return ack, line
             else:
@@ -98,27 +158,64 @@ async def main():
         or options["legacy_masked"] is not True
     ):
         raise ValueError("Supervised commissioning required")
+    require_legacy_mask()
     cfg = migrate(folder / "base.yaml")
-    if os.stat(DEVICE).st_uid != os.getuid() or os.stat(DEVICE).st_mode & 0o077:
+    device = os.stat(DEVICE)
+    if not stat.S_ISCHR(device.st_mode) or device.st_uid != os.getuid() or (
+        stat.S_IMODE(device.st_mode) != 0o600
+    ):
         raise PermissionError("Dedicated serial owner mode 0600 required")
-    with serial.Serial(
-        DEVICE, 115200, timeout=0.008, write_timeout=0.01, exclusive=True
-    ) as port:
+    port = serial.Serial(
+        port=None, baudrate=115200, timeout=0.008, write_timeout=0.01, exclusive=True
+    )
+    port.port = DEVICE
+    port.dtr = False
+    port.rts = False
+    with port:
         fcntl.ioctl(port.fileno(), termios.TIOCEXCL)
+        print("Resetting ESP32 via RTS.", file=sys.stderr, flush=True)
+        await asyncio.sleep(1)
+        port.reset_input_buffer()
+        port.rts = True
+        try:
+            await asyncio.sleep(0.1)
+        finally:
+            port.rts = False
         peer = SerialPeer(port, cfg)
         guard = Guard(peer, Path("/var/lib/sparx-guard/interlock.json"), cfg=cfg)
-        task = asyncio.create_task(watchdog(guard))
         loop = asyncio.get_running_loop()
         finished = asyncio.Event()
         loop.add_signal_handler(signal.SIGTERM, finished.set)
-        task.add_done_callback(lambda _: finished.set())
         try:
-            server = await serve(guard, folder, options["listen"], 9443)
-            async with server:
-                await finished.wait()
+            await run_guard(guard, folder, options["listen"], 9443, finished)
         finally:
-            task.cancel()
-            guard.halt("Shutting down")
+            loop.remove_signal_handler(signal.SIGTERM)
+
+
+async def run_guard(guard, folder, host, port, finished):
+    server = None
+    task = asyncio.create_task(watchdog(guard))
+    task.add_done_callback(lambda _: finished.set())
+    try:
+        server = await serve(guard, folder, host, port, finished)
+        await finished.wait()
+        if task.done():
+            task.result()
+            raise RuntimeError("Guard watchdog exited")
+    finally:
+        # Fence late client replies before the final serial commands.
+        finished.set()
+        task.cancel()
+        if server is not None:
+            server.close()
+        confirmed = guard.shutdown()
+        print("Shutdown: disarmed and neutral" if confirmed else
+              "Shutdown: disarm unconfirmed", file=sys.stderr, flush=True)
+        await asyncio.gather(task, return_exceptions=True)
+        if server is not None:
+            await asyncio.wait_for(server.wait_closed(), timeout=4)
+        if not confirmed:
+            raise RuntimeError("Shutdown disarm unconfirmed")
 
 
 if __name__ == "__main__":

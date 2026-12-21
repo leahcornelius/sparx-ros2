@@ -1,6 +1,5 @@
 [Unit]
-Description=SparX Studio exclusive motor guard
-Conflicts=sparx-base.service
+Description=SparX exclusive motor guard
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/etc/sparx-guard/enable.json
