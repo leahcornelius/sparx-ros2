@@ -10,6 +10,7 @@ import subprocess
 import sys
 import termios
 import time
+from collections import deque
 from dataclasses import fields
 from pathlib import Path
 
@@ -54,6 +55,7 @@ def migrate(path):
 class SerialPeer:
     def __init__(self, port, cfg):
         self.port = port
+        self.pending = bytearray()
         print("Serial open. Waiting for ESP32 BOOT and READY.", file=sys.stderr, flush=True)
         self.wait_for_boot()
         for n, cmd in enumerate(
@@ -100,34 +102,45 @@ class SerialPeer:
         raise OSError("No verified firmware boot")
 
     def read(self, deadline):
-        pending = bytearray()
+        # Preserve split frames across deadlines, including partial TEL lines.
+        pending = self.pending
         while time.monotonic() < deadline:
-            chunk = self.port.read_until(b"\n", 128 - len(pending))
-            pending.extend(chunk)
-            if chunk.endswith(b"\n") and time.monotonic() < deadline:
-                return pending.decode("ascii").strip()
+            end = pending.find(b"\n") + 1
+            if end:
+                line = pending[:end]
+                del pending[:end]
+                return line.decode("ascii").strip()
             if len(pending) == 128:
+                pending.clear()
                 raise OSError("ESP line exceeds size limit")
+            # Drain available bytes in batches. Only block for one byte when
+            # empty (pyserial read_until otherwise reads one byte per call).
+            pending.extend(self.port.read(min(128 - len(pending), self.port.in_waiting or 1)))
         raise OSError("Incomplete ESP line" if pending else "ESP timeout")
 
     def exchange(self, command, *, timeout=0.04, target=None):
+        self.trace = deque(maxlen=8)
+        self.skipped = 0
+        if command:
+            target = "OK " + command.split()[1]
         payload = ((command + "\n" if command else "") + "STATUS\n").encode()
         end = time.monotonic() + timeout
         if self.port.write(payload) != len(payload):
             raise OSError("Short serial write")
         ack = None
-        # A timed-out reply may arrive ahead of a retry. Only accept STATUS
-        # following the current shutdown command's exact sequence number.
+        # Firmware emits OK before STATUS in FIFO order. A previous timeout
+        # can leave any number of complete replies ahead of our OK.
         while time.monotonic() < end:
             line = self.read(end)
+            self.trace.append(line[:100])
             if not line or line.startswith("TEL "):
                 continue
-            if target and ack is None and line != target and line.startswith(("OK ", "STATUS ")):
-                print(f"Shutdown: skipped out-of-sequence reply waiting for {target}",
-                      file=sys.stderr, flush=True)
-                continue
-            if line.startswith("OK ") and not ack:
+            if line.startswith("ERR "):
+                raise OSError("ESP rejected command")
+            if target and ack is None and line == target:
                 ack = line
+            elif target and ack is None and line.startswith(("OK ", "STATUS ")):
+                self.skipped += 1
             elif line.startswith("STATUS "):
                 return ack, line
             else:

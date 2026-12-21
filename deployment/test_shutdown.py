@@ -56,7 +56,9 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
                                    (0.02, f"US {seq} 0 0 0 0 1500 1500 0 300 500 500 0 0 0\n".encode())])
                 return len(payload)
 
-            def read_until(self, delimiter, size):
+            in_waiting = 128
+
+            def read(self, size):
                 delay, data = self.lines.pop(0)
                 self.now += delay
                 return data
@@ -66,6 +68,7 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
             guard = service.Guard(Peer(), Path(tmp) / "state", clock=lambda: port.now)
             guard.peer = service.SerialPeer.__new__(service.SerialPeer)
             guard.peer.port = port
+            guard.peer.pending = bytearray()
             self.assertTrue(guard.shutdown())
             self.assertEqual(port.sent, ["STOP 3", "ARM 4 0", "STOP 5", "ARM 6 0"])
             self.assertTrue(guard.policy["stop"])

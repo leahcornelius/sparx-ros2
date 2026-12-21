@@ -16,15 +16,18 @@ class PreflightTests(unittest.TestCase):
     def test_recovery_message_requires_fresh_verified_neutral(self):
         class Peer:
             def exchange(self, command):
-                if command:
+                if now < .2:
                     raise OSError("lost acknowledgement")
-                return None, "STATUS 42 0 0 0 0 1500 1500 0 300 500 500 0 0 0"
+                return "OK " + command.split()[1], "STATUS 42 0 0 0 0 1500 1500 0 300 500 500 0 0 0"
 
         with tempfile.TemporaryDirectory() as tmp:
             now = 0
             guard = service.Guard(Peer(), Path(tmp) / "stop.json", lambda: now)
             self.assertIn("unconfirmed", guard.info("watch")["reason"])
             now = 0.12
+            guard.tick()
+            self.assertFalse(guard.info("watch")["confirmed"])
+            now = 0.24
             guard.tick()
             state = guard.info("watch")
             self.assertIn("restored", state["reason"])
@@ -46,6 +49,11 @@ class PreflightTests(unittest.TestCase):
                 return len(payload)
 
             def read_until(self, delimiter, size):
+                return self.read(size)
+
+            in_waiting = 128
+
+            def read(self, size):
                 self.now += 0.025
                 return self.chunks.pop(0)
 

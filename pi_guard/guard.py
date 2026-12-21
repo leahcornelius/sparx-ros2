@@ -116,6 +116,8 @@ class Guard:
         self.seq = 0
         self.last_ms = None
         self.last_status = -math.inf
+        self.events = []
+        self.log_after = -math.inf
         self.failed_storage = False
         self.simulation = simulation
         self.policy = dict(stop=not simulation, require_arming_after_boot=True, boot="")
@@ -149,6 +151,39 @@ class Guard:
 
     def exchange(self, command="", args="", expected=None, *, shutdown=False):
         start = self.clock()
+        try:
+            self._exchange(start, command, args, expected, shutdown)
+        except (OSError, ValueError) as exc:
+            self.record(start, command, args, str(exc))
+            raise
+        if getattr(self.peer, "skipped", 0) or self.events:
+            self.record(start, command, args, "verified")
+            if command in ("ARM", "DRV") and args != "0":
+                self.report()
+
+    def record(self, start, command, args, result):
+        self.events.append(dict(
+            op=("ARM " + args if command == "ARM" else command or "STATUS"),
+            seq=self.seq if command else None, result=result[:120],
+            elapsed_ms=round(1000 * (self.clock() - start), 2),
+            skipped=getattr(self.peer, "skipped", 0),
+            replies=list(getattr(self.peer, "trace", ())),
+        ))
+        self.events = self.events[-6:]
+
+    def report(self):
+        # Never put journal I/O between a failed command and emergency disarm.
+        events, self.events = self.events, []
+        if events and (self.clock() >= self.log_after or any(
+            e["op"] in ("ARM 1", "DRV") for e in events
+        )):
+            self.log_after = self.clock() + 5
+            try:
+                print("ESP exchange " + json.dumps(events), file=sys.stderr, flush=True)
+            except OSError:
+                pass
+
+    def _exchange(self, start, command, args, expected, shutdown):
         line = None
         if command:
             self.seq += 1
@@ -203,6 +238,7 @@ class Guard:
                 elapsed = (self.clock() - start) * 1000
                 print(f"Shutdown {attempt}/3 {cmd} {self.seq} {arg}: {result} ({elapsed:.1f} ms)",
                       file=sys.stderr, flush=True)
+            self.report()
             if self.failed_storage:
                 print("Shutdown: interlock storage fault", file=sys.stderr, flush=True)
                 return False
@@ -215,18 +251,25 @@ class Guard:
         try:
             self.exchange("STOP")
         except (OSError, ValueError):
-            pass
+            pass  # Recorded above. Always attempt disarm.
         try:
             self.exchange("ARM", "0", (False, ZERO))
         except (OSError, ValueError):
             self.feedback = None
             self.reason = DISARM_UNKNOWN
+            self.at = self.clock()
+        self.report()
 
     def tick(self):
         now = self.clock()
         if (self.owner or self.armed) and now >= self.until:
             self.halt("Lease expired · select and claim again")
         elif now - self.at >= 0.10:
+            # STATUS carries no sequence. After failed disarm require a new
+            # sequenced neutral disarm before trusting untagged polls again.
+            if self.feedback is None:
+                self.halt(DISARM_UNKNOWN)
+                return
             if self.owner and now - self.at > LEASE:
                 self.halt("Stale feedback")
                 return
