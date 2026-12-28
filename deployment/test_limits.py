@@ -1,4 +1,5 @@
 """Throttle, voltage, serial port and restart protection. No device or robot is used."""
+import asyncio
 import contextlib
 import io
 import json
@@ -7,8 +8,10 @@ import pty
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from pi_guard import port, service
@@ -188,6 +191,13 @@ class Configuration(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(ValueError):
                 self.load(bad)
 
+    def test_broken_link_is_a_mistake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "limits.json"
+            path.symlink_to("missing.json")
+            with self.assertRaises(FileNotFoundError):
+                service.load_limits(path)
+
     def test_example_matches_the_defaults(self):
         example = ROOT / "deployment/guard-limits.example.json"
         self.assertEqual(json.loads(example.read_text()), vars(Limits()))
@@ -251,6 +261,17 @@ class Voltage(Rig):
         self.send("arm")
         self.assertTrue(self.esp.armed)
 
+    def test_simulated_boot_does_not_arm_on_low_voltage(self):
+        self.g.persist(require_arming_after_boot=False)
+        self.low = True
+        self.wait(0.3)
+        self.g.verified_boot("1")
+        self.assertFalse(self.esp.armed)
+        self.low = False
+        self.wait(0.3)
+        self.g.verified_boot("2")
+        self.assertTrue(self.esp.armed)
+
     def test_lost_reading_during_an_alarm_still_counts(self):
         self.arm()
         self.low = True
@@ -284,6 +305,15 @@ class Voltage(Rig):
             self.assertIsNone(sensor())
             alarm.write_text("0\n")
             self.assertIs(sensor(), False)
+
+
+    def test_unreadable_sensor_does_not_hide_the_alarm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for n in range(3):  # Only the middle one is readable, whatever the order.
+                (Path(tmp) / f"hwmon{n}").mkdir()
+            (Path(tmp) / "hwmon1/name").write_text("rpi_volt\n")
+            (Path(tmp) / "hwmon1/in0_lcrit_alarm").write_text("1\n")
+            self.assertIs(service.PiVoltage(Path(tmp))(), True)
 
 
 class Restart(Rig):
@@ -384,6 +414,19 @@ class Shutdown(Rig):
         self.assertFalse(self.g.disarmed())
 
 
+    def test_broken_log_does_not_prevent_disarm(self):
+        class Broken(io.StringIO):
+            def write(self, text):
+                raise BrokenPipeError
+
+        self.arm()
+        self.esp.sent.clear()
+        with contextlib.redirect_stderr(Broken()):
+            self.assertTrue(self.g.shutdown())
+        self.assertEqual([c.split()[0] for c in self.esp.sent], ["STOP", "ARM"])
+        self.assertFalse(self.esp.armed)
+
+
 class SerialPort(unittest.TestCase):
     def setUp(self):
         self.master, self.slave = pty.openpty()
@@ -429,6 +472,110 @@ class SerialPort(unittest.TestCase):
             port.require_free(self.rdev)
             with self.assertRaisesRegex(RuntimeError, "Could not check 3"):
                 port.require_free(self.rdev, complete=True)
+
+
+class Startup(unittest.TestCase):
+    """Run the real service.main() with files, port and ESP32 replaced."""
+
+    def setUp(self):
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.folder / "enable.json").write_text(json.dumps(
+            dict(verified="SPARX_ESP32_SERIAL_DRIVE 1.0", legacy_masked=True, listen="")))
+        self.alarm = self.folder / "hwmon0/in0_lcrit_alarm"
+        self.alarm.parent.mkdir()
+        (self.alarm.parent / "name").write_text("rpi_volt\n")
+        self.alarm.write_text("0\n")
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.device = os.ttyname(slave)
+        os.chmod(self.device, 0o600)
+        self.resets = resets = []
+
+        class Serial(contextlib.nullcontext):
+            """Enough of pyserial for main(). It records the ESP32 reset line."""
+
+            def __init__(self, **options):
+                super().__init__(self)
+
+            def __setattr__(self, name, value):
+                if name == "rts" and value:
+                    resets.append(value)
+                super().__setattr__(name, value)
+
+            def fileno(self):
+                return slave
+
+            def reset_input_buffer(self):
+                pass
+
+        real = service.PiVoltage
+        async def no_wait(seconds):
+            pass
+
+        for change in (
+            patch.dict(sys.modules, serial=SimpleNamespace(Serial=Serial)),
+            patch.object(service, "CONFIG", self.folder),
+            patch.object(service, "INTERLOCK", self.folder / "interlock.json"),
+            patch.object(service, "DEVICE", self.device),
+            patch.object(service, "require_legacy_mask"),
+            patch.object(service, "migrate", lambda path: Calibration()),
+            patch.object(service, "SerialPeer", lambda *_: ESP(time.monotonic)),
+            patch.object(service, "PiVoltage", lambda: real(self.folder)),
+            patch.object(service.asyncio, "sleep", no_wait),
+        ):
+            self.enterContext(change)
+
+    def start(self):
+        started = []
+
+        async def run_guard(guard, *_):
+            started.append(guard)
+
+        with patch.object(service, "run_guard", run_guard):
+            asyncio.run(service.main())
+        return started[0]
+
+    def send(self, guard, action, x=0, hold=False):
+        time.sleep(0.03)
+        guard.handle("me", dict(action=action, x=x, z=0, hold=hold))
+
+    def test_limits_file_caps_the_running_guard(self):
+        (self.folder / "limits.json").write_text(json.dumps(
+            dict(max_throttle_percent=40, throttle_rise_percent_per_s=5000)))
+        guard = self.start()
+        guard.policy["stop"] = False  # A new guard starts with the software stop latched.
+        for action in ("claim", "input", "arm", "input"):
+            self.send(guard, action)
+        for x, expected in ((0.5, 400), (-0.5, 0), (-0.5, -400)):
+            self.send(guard, "input", x=x, hold=True)
+            self.assertEqual(guard.peer.output, (expected, 0))
+
+    def test_voltage_alarm_blocks_arming_in_the_running_guard(self):
+        self.alarm.write_text("1\n")
+        guard = self.start()
+        guard.policy["stop"] = False
+        for action in ("claim", "input"):
+            self.send(guard, action)
+        with self.assertRaisesRegex(ValueError, "arming blocked"):
+            self.send(guard, "arm")
+        self.assertEqual(guard.info("me")["voltage"], "low")
+
+    def test_wrong_limits_prevent_the_start(self):
+        (self.folder / "limits.json").write_text('{"max_throttle": 40}')
+        with self.assertRaisesRegex(ValueError, "accepts only"):
+            self.start()
+        self.assertFalse(self.resets)
+
+    def test_shared_port_prevents_the_start_before_the_esp_is_reset(self):
+        with patch.object(port, "holders", return_value=(["python3 (PID 7)"], 0)) as holders:
+            with self.assertRaisesRegex(RuntimeError, r"already in use by python3 \(PID 7\)"):
+                self.start()
+        holders.assert_called_once_with(os.stat(self.device).st_rdev)
+        self.assertFalse(self.resets)
+        self.start()
+        self.assertTrue(self.resets)
 
 
 class Unit(unittest.TestCase):

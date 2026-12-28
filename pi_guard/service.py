@@ -16,10 +16,12 @@ from pathlib import Path
 
 import yaml
 
-from .guard import ZERO, Calibration, EspRestarted, Guard, Limits, parse_status
+from .guard import ZERO, Calibration, EspRestarted, Guard, Limits, log, parse_status
 from .port import DEVICE, require_free
 from .transport import serve, watchdog
 
+CONFIG = Path("/etc/sparx-guard")
+INTERLOCK = Path("/var/lib/sparx-guard/interlock.json")
 LEGACY_UNIT = Path("/etc/systemd/system/sparx-base.service")
 
 
@@ -54,7 +56,7 @@ def migrate(path):
 
 def load_limits(path):
     """Every key is optional, and so is the file. A mistake must not pass unnoticed."""
-    if not path.exists():
+    if not path.exists() and not path.is_symlink():  # A broken link is a mistake.
         return Limits()
     values = json.loads(path.read_text())
     known = {f.name for f in fields(Limits)}
@@ -76,13 +78,20 @@ class PiVoltage:
     def __call__(self):
         try:
             if self.alarm is None:
-                for device in self.root.glob("hwmon*"):
-                    if (device / "name").read_text().strip() == "rpi_volt":
-                        self.alarm = device / "in0_lcrit_alarm"
+                self.alarm = self.find()
             if self.alarm is not None:
                 return {"0": False, "1": True}.get(self.alarm.read_text().strip())
         except OSError:
             self.alarm = None
+        return None
+
+    def find(self):
+        for device in self.root.glob("hwmon*"):
+            try:
+                if (device / "name").read_text().strip() == "rpi_volt":
+                    return device / "in0_lcrit_alarm"
+            except OSError:
+                continue  # Another sensor's fault must not hide this one.
         return None
 
 
@@ -187,7 +196,7 @@ class SerialPeer:
 async def main():
     import serial
 
-    folder = Path("/etc/sparx-guard")
+    folder = CONFIG
     options = json.loads((folder / "enable.json").read_text())
     if (
         options["verified"] != "SPARX_ESP32_SERIAL_DRIVE 1.0"
@@ -226,7 +235,7 @@ async def main():
         peer = SerialPeer(port, cfg)
         guard = Guard(
             peer,
-            Path("/var/lib/sparx-guard/interlock.json"),
+            INTERLOCK,
             cfg=cfg,
             limits=limits,
             voltage=voltage,
@@ -260,8 +269,7 @@ async def run_guard(guard, folder, host, port, finished):
         problem = ("disarmed, but the software stop could not be saved"
                    if guard.failed_storage and guard.disarmed()
                    else "disarm unconfirmed")
-        print("Shutdown: disarmed and neutral" if confirmed else
-              "Shutdown: " + problem, file=sys.stderr, flush=True)
+        log("Shutdown: disarmed and neutral" if confirmed else "Shutdown: " + problem)
         await asyncio.gather(task, return_exceptions=True)
         if server is not None:
             await asyncio.wait_for(server.wait_closed(), timeout=4)

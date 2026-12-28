@@ -26,6 +26,14 @@ class EspRestarted(OSError):
     pass
 
 
+def log(text):
+    """A broken log must never stop the guard from disarming."""
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 @dataclass(frozen=True)
 class Limits:
     """Operator limits. Percentages are of the full ESP32 command range.
@@ -227,10 +235,7 @@ class Guard:
             e["op"] in ("ARM 1", "DRV") for e in events
         )):
             self.log_after = self.clock() + 5
-            try:
-                print("ESP exchange " + json.dumps(events), file=sys.stderr, flush=True)
-            except OSError:
-                pass
+            log("ESP exchange " + json.dumps(events))
 
     def _exchange(self, start, command, args, expected, shutdown):
         line = None
@@ -305,13 +310,12 @@ class Guard:
                     self.feedback = None
                     result = f"{type(exc).__name__}: {exc}"
                 elapsed = (self.clock() - start) * 1000
-                print(f"Shutdown {attempt}/3 {cmd} {self.seq} {arg}: {result} ({elapsed:.1f} ms)",
-                      file=sys.stderr, flush=True)
+                log(f"Shutdown {attempt}/3 {cmd} {self.seq} {arg}: {result} ({elapsed:.1f} ms)")
             self.report()
             if complete and self.disarmed():
                 break
         if self.failed_storage:
-            print("Shutdown: interlock storage fault", file=sys.stderr, flush=True)
+            log("Shutdown: interlock storage fault")
             return False
         return complete and self.disarmed()
 

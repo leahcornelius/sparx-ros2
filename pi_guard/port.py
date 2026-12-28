@@ -1,7 +1,7 @@
 """Refuse to share the ESP32 serial port.
 
-An exclusive lock only blocks programs that open the port later. This finds the ones
-that already have it. Only root can see every process, so the service runs this file
+The guard's exclusive lock stops other accounts from opening the port later, but never
+root. This finds the programs that already have it open. Only root can see every process, so the service runs this file
 as root before it starts. It is standalone so that nothing else runs with those rights.
 """
 

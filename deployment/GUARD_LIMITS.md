@@ -4,7 +4,7 @@ The motor guard applies these limits itself, whatever Studio sends. The code is 
 
 ## Settings
 
-Settings are optional. Without `/etc/sparx-guard/limits.json` the guard uses the defaults, and a file may contain only the keys you want to change. An unknown key or a value outside its range stops the guard from starting. The journal shows the limits in use at every start.
+Settings are optional. Without `/etc/sparx-guard/limits.json` the guard uses the defaults, and a file may contain only the keys you want to change. An unknown key, a value outside its range or a broken link stops the guard from starting. The journal shows the limits in use at every start.
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
@@ -44,7 +44,11 @@ This watches the Pi's own 5 V supply. It does not measure the drive battery, and
 
 `sparx-guard.service` first runs `pi_guard/port.py` as root, because only root can see every process that has the port open. The guard does not start if one does, and the journal names it. After opening and locking the port, the guard checks again for programs under its own account.
 
+**The lock does not stop root.** A serial program run with `sudo` while the guard is running can still open the port and send commands, and the guard cannot see it. Never use one until the guard is stopped.
+
 `port.py` runs as root, so `/opt/sparx-guard` and everything in it must be owned by root and not writable by `sparx-guard`. Install and roll back the Python files and the service file together, then run `sudo systemctl daemon-reload`.
+
+Guards before this release ignore `limits.json`. Rolling back to one removes the maximum throttle, the ramp and the voltage stop, even though the file is still there. Lower Studio's speed cap before driving after such a rollback.
 
 ## ESP32 restart
 
