@@ -10,7 +10,7 @@ Settings are optional. Without `/etc/sparx-guard/limits.json` the guard uses the
 |---|---|---|---|
 | `max_throttle_percent` | 100 | 1 to 100 | Highest throttle, as a share of the calibrated maximum. Studio's speed cap still applies below it. |
 | `throttle_rise_percent_per_s` | 200 | 10 to 5000 | How fast throttle may move away from zero. 200 reaches 100% in 0.5 s and 30% in 0.15 s. |
-| `steering_rise_percent_per_s` | 300 | 10 to 5000 | The same for steering. 300 reaches the existing 60% steering limit in 0.2 s. |
+| `steering_rise_percent_per_s` | 200 | 10 to 5000 | The same for steering. 200 reaches the existing 60% steering limit in 0.3 s. |
 | `undervoltage_stop_s` | 5 | 0.5 to 60 | How long the Pi's low-voltage alarm must last before the guard stops the robot. |
 
 To change a setting, start from [the example](guard-limits.example.json), stop driving, and run on the Pi 3:
@@ -24,6 +24,8 @@ sudo journalctl -b -u sparx-guard.service -n 20 --no-pager
 ## Throttle and steering
 
 Only movement away from zero is limited. Releasing the hold, centring a stick, asking for less, a lost link and every kind of stop act at once, as before. Going from forward to reverse sends zero first, then ramps up in the other direction. A message that arrives late earns at most 0.1 s of ramp.
+
+Keep the two rise settings equal. If the motor driver mixes throttle and steering into left and right tracks, steering that rises faster than throttle can briefly turn the inner track backwards when you start into a turn. The driver's model and switch settings are not recorded, so this has not been confirmed.
 
 ## Pi voltage
 

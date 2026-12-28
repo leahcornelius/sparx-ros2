@@ -128,8 +128,19 @@ class Ramp(Rig):
     def test_steering_ramps_and_keeps_its_limit(self):
         self.arm()
         steering = [s for _, s in self.drive(0.4, x=0, z=0.9)]
-        self.assertEqual(steering[:5], [150, 300, 450, 600, 600])
+        self.assertEqual(steering[:7], [100, 200, 300, 400, 500, 600, 600])
         self.assertEqual(self.send(z=-0.9, hold=True), ZERO)
+
+    def test_starting_into_a_turn_does_not_reverse_the_inner_track(self):
+        self.arm()
+        for t, s in self.drive(0.6, x=0.25, z=0.45):
+            self.assertGreaterEqual(t, s)
+        self.assertEqual(self.esp.output, (500, 300))
+
+    def test_each_axis_uses_its_own_setting(self):
+        self.build(Limits(throttle_rise_percent_per_s=100, steering_rise_percent_per_s=400))
+        self.arm()
+        self.assertEqual(self.send(x=0.5, z=0.9, hold=True), (50, 200))
 
     def test_steering_stop_does_not_wait_for_a_throttle_rise(self):
         self.arm()
@@ -369,6 +380,35 @@ class Restart(Rig):
         self.assertFalse(self.g.esp_restarted)
         self.assertTrue(self.g.info("me")["confirmed"])
         self.arm()
+
+    def test_damaged_clock_is_not_a_restart(self):
+        """The bad value must not become the clock that later replies are judged by."""
+        exchange = self.esp.exchange
+        for change in (60_000_000, 1000, 200, -200, -1000):
+            with self.subTest(change):
+                self.wait(3)
+                damage = [change]
+
+                def garble(line, **kw):
+                    ack, status = exchange(line, **kw)
+                    fields = status.split()
+                    fields[1] = str(int(fields[1]) + (damage.pop() if damage else 0))
+                    return ack, " ".join(fields)
+
+                self.esp.exchange = garble
+                self.wait(1)
+                self.assertFalse(damage)
+                self.assertFalse(self.g.esp_restarted)
+                self.assertTrue(self.g.info("me")["confirmed"])
+        self.arm()
+
+    def test_long_serial_loss_is_not_a_clock_jump(self):
+        self.wait(1)
+        self.esp.late = 10**6
+        self.wait(30)
+        self.esp.late = 0
+        self.wait(0.3)
+        self.assertTrue(self.g.info("me")["confirmed"])
 
     def test_software_stop_still_latches(self):
         self.esp.restart()

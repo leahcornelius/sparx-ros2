@@ -15,6 +15,7 @@ LEASE = 0.210
 TICK = 0.020
 RAMP_GAP = 0.100  # A late message earns no more ramp than this many seconds.
 VOLTAGE_POLL = 0.250
+CLOCK_SLACK = 250  # ms. More than the longest exchange, 160 ms.
 ZERO = (0, 0)
 DISARM_UNKNOWN = "Disarm unconfirmed · check ESP link"
 ESP_RESTARTED = "ESP32 restarted · restart the guard"
@@ -41,11 +42,14 @@ class Limits:
     The kernel refreshes the Pi's alarm every 2 s and reports any dip since the last
     refresh. One short dip therefore shows as an alarm of up to 4 s, so the default
     stop time of 5 s needs low voltage in three refreshes in a row.
+
+    Throttle and steering rise equally fast by default. A motor driver that mixes them
+    then never turns the inner track backwards at the start of a gentle turn.
     """
 
     max_throttle_percent: float = 100
     throttle_rise_percent_per_s: float = 200
-    steering_rise_percent_per_s: float = 300
+    steering_rise_percent_per_s: float = 200
     undervoltage_stop_s: float = 5
 
     def __post_init__(self):
@@ -250,7 +254,7 @@ class Guard:
             ack, status = self.peer.exchange(line)
         if line and ack != f"OK {self.seq}":
             raise OSError("Missing ESP acknowledgement")
-        self.check_restart(status)
+        self.check_restart(status, start)
         fb = parse_status(status, self.cfg)
         if self.clock() - start > (0.16 if shutdown else 0.05):
             raise OSError("Stale response")
@@ -264,11 +268,18 @@ class Guard:
             raise OSError("Failsafe or expired motor command")
         self.feedback, self.at = fb, start
 
-    def check_restart(self, status):
+    def check_restart(self, status, start):
         """A restarted ESP32 is neutral but has lost its settings, so never trust it again."""
         fields = status.split()
         if self.last_ms is not None and len(fields) == 15 and fields[0] == "STATUS":
-            backwards = int(fields[1]) < self.last_ms
+            step = int(fields[1]) - self.last_ms
+            elapsed = 1000 * (start - self.last_status)
+            # A damaged number must not become the clock that good replies are judged by.
+            if step > 1.001 * elapsed + CLOCK_SLACK:
+                raise OSError("ESP clock jumped forwards")
+            if -CLOCK_SLACK <= step < 0:
+                raise OSError("ESP clock moved backwards")
+            backwards = step < 0
             if backwards or fields[9:12] != [
                 "300", str(self.cfg.esp_max_throttle_us), str(self.cfg.esp_max_steer_us)
             ]:
