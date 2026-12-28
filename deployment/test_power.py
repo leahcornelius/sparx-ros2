@@ -27,7 +27,7 @@ class UpdateTest(unittest.TestCase):
         self.monitor = self.root / "monitor.py"
         self.monitor.write_text(monitor_without_power())
         self.module = self.root / "sparx_power.py"
-        self.fail, self.calls = "", []
+        self.failing, self.calls = "", []
         self.real_run = subprocess.run
         for patcher in (
                 patch.object(update_power, "MONITOR", self.monitor),
@@ -44,8 +44,8 @@ class UpdateTest(unittest.TestCase):
         args = [str(arg) for arg in args]
         line = " ".join(args)
         self.calls.append(line)
-        if self.fail and self.fail in line:
-            self.fail = ""
+        if self.failing and self.failing in line:
+            self.failing = ""
             raise subprocess.CalledProcessError(1, args)
         if args[0] == "sudo":
             args = args[1:]
@@ -65,10 +65,10 @@ class UpdateTest(unittest.TestCase):
         original = self.monitor.read_text()
         for step in (f"{self.module.name} {self.module}", f"monitor.py {self.monitor}",
                      "systemctl restart", "sleep"):
-            self.fail, self.calls = step, []
+            self.failing, self.calls = step, []
             with self.subTest(step), self.assertRaises(subprocess.CalledProcessError):
                 self.update()
-            self.assertEqual(self.fail, "")
+            self.assertEqual(self.failing, "")
             self.assertEqual(self.monitor.read_text(), original)
             self.assertFalse(self.module.exists())
             self.assertEqual(self.calls[-1], "sudo systemctl restart sparx-health.service")
