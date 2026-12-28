@@ -479,10 +479,12 @@ class Channel:
             and self.guard.clock() - self.at < FRESH
         )
         self.nonce = None
-        if not valid:
+        # A late stop still counts, whoever owns control. It can only remove motion.
+        if not valid and msg.get("action") != "stop":
             self.close()
             raise ValueError("Expired or repeated input")
-        self.seq += 1
+        if valid:
+            self.seq += 1
         self.guard.handle(self.client, msg)
 
     def close(self):

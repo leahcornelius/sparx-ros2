@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pi_guard import service
+from pi_guard.guard import Channel
 
 
 class SerialIntegration(unittest.TestCase):
@@ -50,6 +51,7 @@ class Wire:
         self.pending = []
         self.sent = []
         self.armed = self.late = False
+        self.output = (0, 0)
 
     def write(self, data):
         cmd = data.decode().splitlines()[0]
@@ -57,10 +59,14 @@ class Wire:
         if cmd != "STATUS":
             if cmd.startswith("ARM "):
                 self.armed = cmd.endswith(" 1")
+            words = cmd.split()
+            self.output = tuple(map(int, words[2:])) if words[0] == "DRV" else (0, 0)
             self.pending.append(f"OK {cmd.split()[1]}\n".encode())
         ms = round(self.now * 1000)
+        t, s = self.output
         self.pending.append(
-            f"STATUS {ms} {int(self.armed)} 0 0 0 1500 1500 0 300 500 500 0 0 0\n".encode())
+            f"STATUS {ms} {int(self.armed)} 0 {t} {s} {1500 + int(t / 2)} {1500 + int(s / 2)} "
+            "0 300 500 500 0 0 0\n".encode())
         return len(data)
 
     @property
@@ -184,3 +190,51 @@ class Sync(unittest.TestCase):
             exchange.assert_called_once_with("DRV", "0 0", (True, (0, 0)))
         inverted = service.Calibration(invert_steering=True)
         self.assertEqual(inverted.convert(-.5, .9), (-1000, -600))
+
+    def reply(self, channel, action, delay=0.0, **changes):
+        state = channel.challenge()
+        self.w.now += delay
+        channel.accept(dict(action=action, seq=state["seq"], nonce=state["nonce"],
+                            x=0, z=0, hold=False) | changes)
+
+    def drive(self):
+        owner = Channel(self.g)
+        for action in ("claim", "input", "arm", "input"):
+            self.reply(owner, action)
+        self.reply(owner, "input", x=.5, hold=True)
+        self.assertEqual(self.g.output, (1000, 0))
+        return owner
+
+    def test_late_stop_from_another_client_is_honoured(self):
+        owner, observer = self.drive(), Channel(self.g)
+        state = observer.challenge()
+        for _ in range(4):
+            self.w.now += .04
+            self.reply(owner, "input", x=.5, hold=True)
+        self.assertEqual(self.g.owner, owner.client)
+        observer.accept(dict(action="stop", seq=state["seq"], nonce=state["nonce"]))
+        self.assertTrue(self.g.policy["stop"])
+        self.assertIsNone(self.g.owner)
+        self.assertEqual([c.split()[0] for c in self.w.sent[-2:]], ["STOP", "ARM"])
+        self.assertTrue(self.g.info("test")["confirmed"])
+        with self.assertRaisesRegex(ValueError, "latched"):
+            self.reply(owner, "input", x=.5, hold=True)
+        self.reply(observer, "watch")  # The channel stays usable after a late stop.
+
+    def test_stop_with_a_wrong_challenge_is_honoured(self):
+        for changes in (dict(nonce="old"), dict(seq=99)):
+            with self.subTest(changes):
+                self.drive()
+                self.reply(Channel(self.g), "stop", **changes)
+                self.assertTrue(self.g.policy["stop"])
+                self.assertIsNone(self.g.owner)
+                self.g.handle("test", dict(action="reset", confirm="RESET STOP"))
+
+    def test_other_late_messages_stay_rejected(self):
+        for action in ("input", "arm", "claim", "reset", "release", "watch"):
+            with self.subTest(action):
+                owner = self.drive()
+                with self.assertRaisesRegex(ValueError, "Expired"):
+                    self.reply(owner, action, delay=.16, x=.5, hold=True)
+                self.assertIsNone(self.g.owner)
+                self.assertFalse(self.g.armed)
