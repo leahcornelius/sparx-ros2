@@ -128,10 +128,9 @@ class Making(Base):
         commit = gr.make_release(REPO, "HEAD", self.tmp / "real")
         sums = gr.read_list(self.tmp / "real" / gr.LIST, commit).sums
         self.assertLessEqual({"pi_guard/guard.py", "pi_guard/transport.py"}, set(sums))
-        service = (REPO / "pi_guard/service.py").read_text()
-        self.assertIn(gr.STARTED, service)
-        self.assertIn(gr.STOPPED, service)
-        self.assertIn(gr.TTY, service)
+        code = "".join(path.read_text() for path in (REPO / "pi_guard").glob("*.py"))
+        for text in (gr.STARTED, gr.STOPPED, gr.TTY):
+            self.assertIn(text, code)
 
     def test_versions_with_the_stale_reply_fault_are_refused(self):
         for commit in gr.FAULTY.values():

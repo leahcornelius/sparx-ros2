@@ -191,7 +191,7 @@ sudo journalctl -kf | grep --line-buffered -Ei 'under.?voltage|usb .*disconnect'
 sudo journalctl -fu sparx-guard.service
 ```
 
-**Expect** the first command to report the voltage as normal. Raise Studio's throttle limit to 30, 50, 75 and then 100%. At each step hold forward for 5 s, release, then hold reverse for 5 s. Run the first command again after each step. If the installed guard has a lower configured maximum, finish at that.
+**Expect** the first command to report the voltage as normal. Raise Studio's throttle limit to 30, 50, 75 and then 100%. At each step hold forward for 5 s, release, then hold reverse for 5 s. Run the first command again after each step. If the installed guard has a lower configured maximum, finish at that. Releases with those limits describe them in `GUARD_LIMITS.md`.
 
 **Expect** no kernel warnings and no `ESP exchange` errors. **Stop** at the first warning, record the step and fix the supply before retrying.
 
