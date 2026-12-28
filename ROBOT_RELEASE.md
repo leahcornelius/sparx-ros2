@@ -24,7 +24,7 @@ On a Jazzy Linux host with colcon and the package dependencies installed, from t
     colcon build --base-paths ros2_ws/src --symlink-install --packages-select sparx_base sparx_description
     source ros2_ws/install/setup.bash
 
-Build firmware with PlatformIO in firmware/esp32-motor using pio run. This does not flash the ESP32. Review dependencies and pin tool versions before a release.
+Build firmware with PlatformIO in firmware/esp32-motor using pio run. This does not flash the ESP32. Tool and library versions are pinned. Tests, flashing, rollback and bench checks are in [the firmware README](firmware/esp32-motor/README.md).
 
 Sensor vendor drivers are still external dependencies. deployment/install.py targets the original home workspace paths and is not a fresh-machine installer. It installs the support services only, never the legacy base or the guard. Older copies of it unmask and start the legacy base, so do not run them on the Pi 3. See [the installer notes](deployment/README.md).
 

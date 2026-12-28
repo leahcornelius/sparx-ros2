@@ -22,11 +22,18 @@
     DRV <seq> <throttle> <steering>
     STOP <seq>
     CFG <seq> <key> <value>
-    TEST <seq> <rc1_pos|rc1_neg|rc2_pos|rc2_neg|neutral>
     STATUS
 
   Values:
     throttle/steering: -1000..1000
+    seq: 32-bit integer. ARM 1 and DRV are refused unless seq is newer than
+         every ARM 1 and DRV accepted, and every STOP and ARM 0 received while
+         armed, since the board started. STOP and ARM 0 are always obeyed.
+
+  Safety timeout:
+    If no newer ARM, DRV or STOP arrives for timeout_ms while armed, the
+    outputs go neutral and the board disarms with failsafe = 1. Only a new
+    ARM 1 allows movement again. STOP, ARM 0 or ARM 1 clears failsafe.
 
   Example:
     PING
@@ -38,6 +45,8 @@
 
   Replies:
     BOOT SPARX_ESP32_SERIAL_DRIVE 1.0
+    INFO build=<build> reset=<esp_reset_reason number>
+    READY
     PONG
     OK <seq>
     ERR <seq> <reason>
@@ -47,9 +56,12 @@
 
 #include <Arduino.h>
 #include <ESP32Servo.h>
+#include <esp_system.h>
+#include <esp_task_wdt.h>
 
 #include <ctype.h>
 #include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -58,7 +70,10 @@
 // Firmware identity
 // =====================
 static const char* FW_NAME = "SPARX_ESP32_SERIAL_DRIVE";
+// Protocol version. pi_guard refuses to start unless this is exactly 1.0.
 static const char* FW_VERSION = "1.0";
+// Firmware build. Change this with every release that is flashed.
+static const char* FW_BUILD = "1.1";
 
 // =====================
 // Pin config
@@ -85,9 +100,15 @@ static bool invertSteering = false;
 static bool swapChannels = false;
 
 // Safety timeout
-static unsigned long commandTimeoutMs = 300;
-static unsigned long lastCommandMs = 0;
+static uint32_t commandTimeoutMs = 300;
+static uint32_t lastCommandMs = 0;
 static bool failsafeActive = false;
+
+// Newest sequence number seen by the rule in the header. Cleared only by reset.
+static long newestSeq = -1;
+
+// If loop() stops running, reset the board. Whole seconds, and 1 is the minimum.
+static const uint32_t WATCHDOG_TIMEOUT_S = 1;
 
 // Current command values, normalised integer -1000..1000
 static long throttleCmd = 0;
@@ -99,12 +120,13 @@ static int lastRc2Us = PULSE_NEUTRAL;
 
 // Telemetry
 static const unsigned long TELEMETRY_INTERVAL_MS = 250;
-static unsigned long lastTelemetryMs = 0;
+static uint32_t lastTelemetryMs = 0;
 
 // Serial line buffer
 static const size_t LINE_BUF_LEN = 128;
 static char lineBuf[LINE_BUF_LEN];
 static size_t lineLen = 0;
+static bool discardingLine = false;
 
 // Servo outputs
 static Servo rc1;
@@ -153,7 +175,7 @@ static bool parseLongStrict(const char* text, long& out) {
   char* end = nullptr;
   long value = strtol(text, &end, 10);
 
-  if (errno != 0 || end == text || *end != '\0') {
+  if (errno != 0 || end == text || *end != '\0' || value < INT32_MIN || value > INT32_MAX) {
     return false;
   }
 
@@ -179,8 +201,8 @@ static bool parseBoolStrict(const char* text, bool& out) {
   return false;
 }
 
-static unsigned long commandAgeMs() {
-  return millis() - lastCommandMs;
+static uint32_t commandAgeMs() {
+  return (uint32_t)millis() - lastCommandMs;
 }
 
 static void replyOk(long seq) {
@@ -244,29 +266,29 @@ static void disarm() {
 static void printTelemetry() {
   Serial.printf(
     "TEL %lu %d %d %ld %ld %d %d %lu\n",
-    millis(),
+    (unsigned long)millis(),
     armed ? 1 : 0,
     failsafeActive ? 1 : 0,
     throttleCmd,
     steeringCmd,
     lastRc1Us,
     lastRc2Us,
-    commandAgeMs()
+    (unsigned long)commandAgeMs()
   );
 }
 
 static void printStatus() {
   Serial.printf(
     "STATUS %lu %d %d %ld %ld %d %d %lu %lu %d %d %d %d %d\n",
-    millis(),
+    (unsigned long)millis(),
     armed ? 1 : 0,
     failsafeActive ? 1 : 0,
     throttleCmd,
     steeringCmd,
     lastRc1Us,
     lastRc2Us,
-    commandAgeMs(),
-    commandTimeoutMs,
+    (unsigned long)commandAgeMs(),
+    (unsigned long)commandTimeoutMs,
     maxThrottleUs,
     maxSteerUs,
     invertThrottle ? 1 : 0,
@@ -288,7 +310,6 @@ static void printHelp() {
   Serial.println("  CFG <seq> invert_throttle <0|1>");
   Serial.println("  CFG <seq> invert_steering <0|1>");
   Serial.println("  CFG <seq> swap_channels <0|1>");
-  Serial.println("  TEST <seq> <rc1_pos|rc1_neg|rc2_pos|rc2_neg|neutral>");
   Serial.println("  STATUS");
 }
 
@@ -312,6 +333,26 @@ static bool getSeq(char* argv[], int argc, long& seq) {
   return parseLongStrict(argv[1], seq);
 }
 
+// For commands that allow or cause movement. A late or repeated one is refused.
+static bool acceptNewerSeq(long seq) {
+  if (seq <= newestSeq) {
+    replyErr(seq, "STALE_SEQ");
+    return false;
+  }
+
+  newestSeq = seq;
+  return true;
+}
+
+// STOP and ARM 0 are obeyed whatever their number. While armed they also make
+// older movement commands stale. While disarmed they do not, because pi_guard
+// numbers its setup from 10000001 and then starts its session again from 1.
+static void noteStopSeq(long seq) {
+  if (armed && seq > newestSeq) {
+    newestSeq = seq;
+  }
+}
+
 static void handleArm(char* argv[], int argc) {
   long seq = -1;
   long armValue = 0;
@@ -322,9 +363,14 @@ static void handleArm(char* argv[], int argc) {
   }
 
   if (armValue == 0) {
+    noteStopSeq(seq);
     disarm();
     lastCommandMs = millis();
     replyOk(seq);
+    return;
+  }
+
+  if (!acceptNewerSeq(seq)) {
     return;
   }
 
@@ -348,8 +394,13 @@ static void handleDrive(char* argv[], int argc) {
   }
 
   if (!armed) {
-    forceStopMotion();
+    // Leave failsafeActive set, so that a late DRV does not hide a timeout.
+    writeOutputsNeutral();
     replyErr(seq, "NOT_ARMED");
+    return;
+  }
+
+  if (!acceptNewerSeq(seq)) {
     return;
   }
 
@@ -371,6 +422,7 @@ static void handleStop(char* argv[], int argc) {
     return;
   }
 
+  noteStopSeq(seq);
   lastCommandMs = millis();
   forceStopMotion();
   replyOk(seq);
@@ -435,64 +487,6 @@ static void handleConfig(char* argv[], int argc) {
   replyOk(seq);
 }
 
-static void handleTest(char* argv[], int argc) {
-  long seq = -1;
-
-  if (!getSeq(argv, argc, seq) || argc < 3) {
-    Serial.println("ERR -1 BAD_TEST_ARGS");
-    return;
-  }
-
-  if (!armed) {
-    replyErr(seq, "NOT_ARMED");
-    return;
-  }
-
-  const char* testName = argv[2];
-
-  writeOutputsNeutral();
-  delay(150);
-
-  if (strcasecmp(testName, "rc1_pos") == 0) {
-    rc1.writeMicroseconds(clampPulse(PULSE_NEUTRAL + 120));
-    rc2.writeMicroseconds(PULSE_NEUTRAL);
-    lastRc1Us = clampPulse(PULSE_NEUTRAL + 120);
-    lastRc2Us = PULSE_NEUTRAL;
-  } else if (strcasecmp(testName, "rc1_neg") == 0) {
-    rc1.writeMicroseconds(clampPulse(PULSE_NEUTRAL - 120));
-    rc2.writeMicroseconds(PULSE_NEUTRAL);
-    lastRc1Us = clampPulse(PULSE_NEUTRAL - 120);
-    lastRc2Us = PULSE_NEUTRAL;
-  } else if (strcasecmp(testName, "rc2_pos") == 0) {
-    rc1.writeMicroseconds(PULSE_NEUTRAL);
-    rc2.writeMicroseconds(clampPulse(PULSE_NEUTRAL + 120));
-    lastRc1Us = PULSE_NEUTRAL;
-    lastRc2Us = clampPulse(PULSE_NEUTRAL + 120);
-  } else if (strcasecmp(testName, "rc2_neg") == 0) {
-    rc1.writeMicroseconds(PULSE_NEUTRAL);
-    rc2.writeMicroseconds(clampPulse(PULSE_NEUTRAL - 120));
-    lastRc1Us = PULSE_NEUTRAL;
-    lastRc2Us = clampPulse(PULSE_NEUTRAL - 120);
-  } else if (strcasecmp(testName, "neutral") == 0) {
-    forceStopMotion();
-    replyOk(seq);
-    return;
-  } else {
-    replyErr(seq, "UNKNOWN_TEST");
-    return;
-  }
-
-  delay(700);
-
-  throttleCmd = 0;
-  steeringCmd = 0;
-  failsafeActive = false;
-  lastCommandMs = millis();
-  writeOutputsNeutral();
-
-  replyOk(seq);
-}
-
 static void processLine(char* rawLine) {
   char* line = trimWhitespace(rawLine);
 
@@ -521,8 +515,6 @@ static void processLine(char* rawLine) {
     handleStop(argv, argc);
   } else if (strcasecmp(cmd, "CFG") == 0) {
     handleConfig(argv, argc);
-  } else if (strcasecmp(cmd, "TEST") == 0) {
-    handleTest(argv, argc);
   } else if (strcasecmp(cmd, "STATUS") == 0) {
     printStatus();
   } else {
@@ -530,23 +522,33 @@ static void processLine(char* rawLine) {
   }
 }
 
-static void readSerialLines() {
+// Handles at most one line, so that loop() checks the timeout and feeds the
+// watchdog after every line, however many are waiting.
+static void readSerialLine() {
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
 
     if (c == '\n' || c == '\r') {
-      if (lineLen > 0) {
-        lineBuf[lineLen] = '\0';
+      bool complete = lineLen > 0 && !discardingLine;
+      lineBuf[lineLen] = '\0';
+      lineLen = 0;
+      discardingLine = false;
+
+      if (complete) {
         processLine(lineBuf);
-        lineLen = 0;
+        return;
       }
+      continue;
+    }
+
+    if (discardingLine) {
       continue;
     }
 
     if (lineLen < LINE_BUF_LEN - 1) {
       lineBuf[lineLen++] = c;
     } else {
-      lineLen = 0;
+      discardingLine = true;
       Serial.println("ERR -1 LINE_TOO_LONG");
     }
   }
@@ -557,18 +559,14 @@ static void updateFailsafe() {
     return;
   }
 
-  if (millis() - lastCommandMs > commandTimeoutMs) {
-    if (!failsafeActive) {
-      throttleCmd = 0;
-      steeringCmd = 0;
-      failsafeActive = true;
-      writeOutputsNeutral();
-    }
+  if (commandAgeMs() > commandTimeoutMs) {
+    disarm();
+    failsafeActive = true;
   }
 }
 
 static void updateTelemetry() {
-  if (millis() - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
+  if ((uint32_t)millis() - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
     lastTelemetryMs = millis();
     printTelemetry();
   }
@@ -582,7 +580,13 @@ void setup() {
   Serial.begin(115200);
   delay(200);
 
+  // Panic on timeout, which resets the board. If the watchdog cannot be set up,
+  // ESP_ERROR_CHECK also resets, so the board never runs without it.
+  ESP_ERROR_CHECK(esp_task_wdt_init(WATCHDOG_TIMEOUT_S, true));
+  ESP_ERROR_CHECK(esp_task_wdt_add(nullptr));
+
   Serial.printf("BOOT %s %s\n", FW_NAME, FW_VERSION);
+  Serial.printf("INFO build=%s reset=%d\n", FW_BUILD, (int)esp_reset_reason());
 
   // ESP32Servo timer allocation. Not strictly always needed, but it makes
   // timer use explicit and avoids some of the library's little surprises.
@@ -604,7 +608,11 @@ void setup() {
 }
 
 void loop() {
-  readSerialLines();
+  esp_task_wdt_reset();
+
+  // Before reading, so that a command that waited past the timeout is refused.
+  updateFailsafe();
+  readSerialLine();
   updateFailsafe();
   updateTelemetry();
 }
