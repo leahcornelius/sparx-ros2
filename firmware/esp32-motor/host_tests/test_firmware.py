@@ -83,6 +83,17 @@ class FirmwareTests(unittest.TestCase):
         self.board.run(0.1)
         self.assert_stopped(failsafe=True)
 
+    def test_only_movement_commands_extend_the_timeout(self):
+        # The guard polls STATUS all the time, so this is the case that matters most.
+        for line in ("STATUS", "PING", "HELP", "CFG 3 max_steer_us 200", "ARM 1 1", "ARM x 1",
+                     "DRV 3 500", "STOP", "nonsense"):
+            with self.subTest(line):
+                self.board = started()
+                self.drive()
+                for _ in range(8):
+                    self.board.ask(line)
+                self.assert_stopped(failsafe=True)
+
     def test_stop_and_disarm_are_obeyed_with_any_number(self):
         for command in ("STOP 1", "STOP -5", "ARM 1 0"):
             with self.subTest(command):
@@ -97,6 +108,42 @@ class FirmwareTests(unittest.TestCase):
         self.assertEqual(self.board.pulses, NEUTRAL)
         self.assertEqual(self.board.ask("ARM 12 0", "ARM 11 1"), ["OK 12", "ERR 11 STALE_SEQ"])
         self.assert_stopped(failsafe=False)
+
+    def test_arming_again_while_driving_goes_neutral(self):
+        self.drive()
+        self.assertEqual(self.board.ask("ARM 3 1"), ["OK 3"])
+        self.assertEqual(self.board.pulses, NEUTRAL)
+        self.assertEqual(self.board.status()["output"], (0, 0))
+
+    def test_repeated_stop_keeps_the_board_armed_and_neutral(self):
+        self.drive()
+        for seq in range(3, 13):
+            self.assertEqual(self.board.ask(f"STOP {seq}"), [f"OK {seq}"])
+        status = self.board.status()
+        self.assertEqual((status["armed"], status["output"]), (True, (0, 0)))
+        self.assertEqual(self.board.pulses, NEUTRAL)
+
+    # Limits and settings
+
+    def test_drive_values_are_limited(self):
+        self.board.ask("ARM 1 1", "DRV 2 5000 -5000")
+        self.assertEqual(self.board.status()["output"], (1000, -1000))
+        self.assertEqual(self.board.pulses, (1700, 1300))
+
+    def test_settings_are_limited(self):
+        for value, limits in ((99999, ["5000", "500", "500"]), (-5, ["100", "20", "20"])):
+            with self.subTest(value):
+                reply = self.board.ask(f"CFG 1 timeout_ms {value}", f"CFG 2 max_throttle_us {value}",
+                                       f"CFG 3 max_steer_us {value}", "STATUS")[-1]
+                self.assertEqual(reply.split()[9:12], limits)
+
+    def test_inversion_and_channel_swap(self):
+        for setting, pulses in (("invert_throttle", (1400, 1550)), ("invert_steering", (1600, 1450)),
+                                ("swap_channels", (1550, 1600))):
+            with self.subTest(setting):
+                self.board = started()
+                self.board.ask(f"CFG 1 {setting} 1", "ARM 2 1", "DRV 3 500 250")
+                self.assertEqual(self.board.pulses, pulses)
 
     def test_sequence_limits(self):
         self.assertEqual(self.board.ask("ARM 2147483648 1", "ARM -1 1"),

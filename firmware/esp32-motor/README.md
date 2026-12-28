@@ -100,7 +100,18 @@ The older firmware prints no `INFO` line. The guard works with both versions.
 
 Keep motor power isolated for all of these. Put a meter or oscilloscope on GPIO18 and GPIO19 to see the real pulses, because telemetry shows only what was requested.
 
-1. **Start.** The three start lines appear with `build=1.1`, and both outputs are 1500 µs.
+The real pulses are slightly shorter than requested. The servo library runs at 50 Hz with 10-bit resolution, so it rounds every pulse down to a step of 19.53 µs. The guard's calibration does not change the neutral value.
+
+| Requested | Expected at the pin | Accept |
+|---|---|---|
+| 1500 µs, neutral | 1484.4 µs | 1480 to 1489 µs |
+| 1520 µs, the bench probe's drive command | 1503.9 µs | 1499 to 1508 µs |
+| 1000 µs, full negative | 996.1 µs | 992 to 1001 µs |
+| 2000 µs, full positive | 1992.2 µs | 1988 to 1997 µs |
+
+The period must be 20 ms. The steps next to neutral are 1465 and 1504 µs, so a reading near either of those is a fault, not measurement error. These values come from the pinned library source and have not been measured on the board.
+
+1. **Start.** The three start lines appear with `build=1.1`, and both outputs are neutral, 1480 to 1489 µs. Telemetry still says 1500.
 2. **Timeout.** With the cable back on the Pi 3 and the guard stopped, run `deployment/check_esp_watchdog.py` from this commit the same way as during commissioning. It must end with `PASS: ESP32 timed out to neutral, disarmed and refused a late command.`
 3. **Guard.** Start the guard. Reset the stop, claim, arm, drive and release from Studio. Drive for several minutes without an unexpected stop.
 4. **Re-arm.** While holding a drive command, freeze the guard with `sudo systemctl kill -s STOP sparx-guard` for 2 s, then send `-s CONT`. The outputs must go neutral and stay there. Claiming and arming again must work without a restart.
