@@ -55,7 +55,8 @@ def command(role):
                 "frame_id:=laser_frame"]
     if role == "camera":
         args = ["ros2", "launch", "orbbec_camera", "gemini_330_series.launch.py",
-                "enable_depth:=true"]
+                "enable_depth:=true", "enable_accel:=true", "enable_gyro:=true",
+                "enable_sync_output_accel_gyro:=true"]
         if os.getenv("CAMERA_SERIAL"):
             args.append("serial_number:=" + os.environ["CAMERA_SERIAL"])
         return args
