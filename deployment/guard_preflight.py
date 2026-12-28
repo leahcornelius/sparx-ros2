@@ -18,6 +18,10 @@ def main():
         "--approved-throttle-delta", action="store_true",
         help="accept the owner-verified true-to-false throttle inversion change",
     )
+    parser.add_argument(
+        "--approved-steering-delta", action="store_true",
+        help="require the owner-verified steering inversion flip of 28 December 2026",
+    )
     args = parser.parse_args()
     try:
         calibration = migrate(args.legacy)
@@ -25,6 +29,8 @@ def main():
             expected = (replace(calibration, invert_throttle=False)
                         if args.approved_throttle_delta and calibration.invert_throttle
                         else calibration)
+            if args.approved_steering_delta:
+                expected = replace(expected, invert_steering=not calibration.invert_steering)
             if migrate(args.staged) != expected:
                 parser.error("staged calibration differs from the legacy baseline")
             tree = yaml.safe_load(args.staged.read_text())
@@ -35,6 +41,7 @@ def main():
         parser.error(f"configuration rejected ({error})")
     print(json.dumps({"legacy": asdict(calibration),
                       "approved_throttle_delta": args.approved_throttle_delta,
+                      "approved_steering_delta": args.approved_steering_delta,
                       "staged": asdict(expected) if args.staged is not None else None},
                      indent=2, sort_keys=True))
     return 0

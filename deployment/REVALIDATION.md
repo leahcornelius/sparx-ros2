@@ -1,29 +1,5 @@
 # Checks when SparX returns from physical maintenance
 
-## Shutdown retry update for Pi 3
-
-The owner verified a 1.658 s stop on release 0393a21. It exited with
-`Shutdown disarm unconfirmed`. The underlying reply error was not recorded.
-The follow-up release d387076 allows three shutdown-only STOP and ARM 0
-pairs with a 150 ms serial deadline per command. Each pair must have matching
-acknowledgements, neutral outputs and a final disarmed status to pass. The
-normal motion deadline stays at 40 ms. A storage fault remains a failure.
-
-With the motor feed isolated, physical stop engaged, manual arming required,
-software stop latched and guard already stopped, run the verified
-`sudo bash guard_cycles.sh install`, then `sudo bash guard_cycles.sh test`.
-Keep Studio open in live mode during the test without claiming control.
-Record the backup path and all five cycle logs. A positive connected socket
-count helps identify runs with an attached client. Zero sockets means that
-cycle only exercised an unconnected stop. Inspect any retries even on a pass.
-After five successes the script starts the guard again. Check feedback over
-TLS separately. On any failure inspect the state and journal before retrying.
-
-For rollback under isolation, confirm an inactive or failed unit with PID 0
-and a free adapter. From the printed root-owned backup directory restore both
-files together with `sudo install -o root -g root -m 0644 guard.py service.py /opt/sparx-guard/pi_guard/`.
-Verify the original hashes from the install script. Leave stopped pending review.
-
 This is a record and test plan for the Pi administrator. It does not authorize an unattended update or a powered drive. Keep motor power isolated for service and serial checks. Preserve the installed working configuration and the backup paths from the original rollout.
 
 ## 1. Capture the installed revision
@@ -41,21 +17,15 @@ sudo find /etc/udev/rules.d -maxdepth 1 -type f -name '*sparx*' -print -exec sha
 sudo ss -ltnp 'sport = :9443'
 ```
 
-Compare source and service hashes with the reviewed commit. Compare a protected copy of the effective guard YAML with the original pre-guard YAML using `python3 -B -m deployment.guard_preflight original.yaml --staged installed-guard.yaml --approved-throttle-delta`. This allows the owner-verified throttle reversal and manual arming setting only. Keep the protected YAML and TLS identities off Git.
+Compare source and service hashes with the reviewed commit. Compare a protected copy of the effective guard YAML with the original pre-guard YAML using `python3 -B -m deployment.guard_preflight original.yaml --staged installed-guard.yaml --approved-throttle-delta --approved-steering-delta`. This allows only the owner-verified throttle reversal, the steering flip of 28 December 2026 and the manual arming setting. Keep the protected YAML and TLS identities off Git.
 
-## 2. Diagnose the open guard shutdown timeout
+## 2. Repeat the five-stop test
 
-With motor power isolated, Studio disconnected from drive, and the physical E-stop engaged, record the time and service journal around one controlled stop. Verify that the adapter is released and that disarm and neutral feedback are reported before any restart. The previously observed stop waited 90 seconds and ended in SIGKILL; its cause has not been established. Do not interpret a subsequent successful start as proof that shutdown completed safely.
+The 90-second shutdown fault seen during commissioning was fixed in code on 20 December 2026. The old service waited for every client to disconnect before it disarmed, so an open Studio could hold it until systemd killed it. That is a strong match for the hang, but the hang itself was never traced on the robot. Commit `0393a21` disarms first and refuses late commands, and `d387076` allows up to three disarm attempts. Five supervised stop and start cycles were reported to pass after those fixes, but the logs were not kept.
 
-```bash
-date --iso-8601=seconds
-sudo systemctl stop sparx-guard.service
-systemctl show -p ActiveState -p SubState -p Result -p MainPID sparx-guard.service
-sudo journalctl -b -u sparx-guard.service --since '10 minutes ago' --no-pager
-sudo fuser -v /dev/ttyUSB0
-```
+The normal motion deadline stays at 40 ms. Only shutdown allows 150 ms per command. A stop latch that cannot be saved still counts as a failed shutdown.
 
-If the stop hangs, capture a process stack and open file descriptors from another admin terminal before systemd's stop timeout, then retain the journal. Reconcile the actual process and serial state before changing `TimeoutStopSec` or any Python shutdown path. The guard's separate ESP watchdog and physical E-stop remain the independent protection during this investigation.
+The guard has changed since then, so the current version still needs its own five-stop test. Use [the robot checks](ROBOT_CHECKS.md). If a stop hangs, capture a process stack and open file descriptors from another admin terminal, then keep the journal. A later successful start does not prove that the shutdown completed safely.
 
 ## 3. Pi 4 camera and sensor recovery
 

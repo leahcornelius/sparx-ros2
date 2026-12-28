@@ -1,0 +1,32 @@
+# Off-robot tests. Nothing here can reach a Pi.
+name: Robot tests
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04  # Same Ubuntu and Python as the Pis.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # The guard release tests read older commits.
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-serial python3-yaml
+      - name: Run the robot tests
+        run: /usr/bin/python3 -B -m unittest discover -s deployment -p 'test_*.py' -v
+      - name: Run the firmware tests
+        if: ${{ hashFiles('firmware/esp32-motor/host_tests/test_*.py') != '' }}
+        run: /usr/bin/python3 -B -m unittest discover -s firmware/esp32-motor/host_tests -v

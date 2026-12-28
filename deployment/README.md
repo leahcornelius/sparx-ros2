@@ -2,7 +2,7 @@
 
 This installs services over the existing Ubuntu Jazzy workspaces. It does not provision a blank SD card. Keep the existing drivers, Orbbec udev rules, workspace builds and description checkout. The installer assumes the ROS environment and paths used on sparxpi and sparxpi4. It replaces the service files, leaving ~/scripts intact. Do not run concurrent manual drivers.
 
-The motor guard is the only program allowed to command the ESP32. The installer never installs, enables or starts `sparx-base`, never touches `sparx-guard`, and leaves `/etc/sparx/base.yaml` alone. The guard has its own [rollout](GUARD_ROLLOUT.md).
+The motor guard is the only program allowed to command the ESP32. The installer never installs, enables or starts `sparx-base`, never touches `sparx-guard`, and leaves `/etc/sparx/base.yaml` alone. The guard has its own [rollout](GUARD_ROLLOUT.md) and [robot checks](ROBOT_CHECKS.md).
 
 | Host | Services installed and restarted | Reported by sparx-health |
 |---|---|---|
