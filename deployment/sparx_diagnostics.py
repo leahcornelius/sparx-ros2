@@ -22,6 +22,10 @@ def command_for(host, request):
     units = [f"sparx-{role}.service" for role in roles]
     if request == "status":
         return ["/usr/bin/systemctl", "--no-pager", "show", f"--property={PROPERTIES}", *units]
+    if request == "voltage":
+        return ["/usr/bin/journalctl", "--no-pager", "--boot", "--dmesg",
+                "--utc", "--output=short-iso-precise", "--lines=80",
+                "--grep=(?i)under.?voltage detected|voltage normali[sz]ed"]
     if request == "usb":
         return ["/usr/bin/lsusb"]
     if request == "serial":

@@ -57,7 +57,7 @@ def install():
                     "check", str(prefix), *packages], check=True)
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
-        files = {HERE / name: "/opt/sparx/" + name for name in ("run.sh", "monitor.py")}
+        files = {HERE / name: "/opt/sparx/" + name for name in ("run.sh", "monitor.py", "sparx_power.py")}
         if user == "sparx" and not Path("/etc/sparx/base.yaml").exists():
             # Capture actual live motor calibration, including local inversions.
             config = subprocess.check_output(["bash", "-ec",

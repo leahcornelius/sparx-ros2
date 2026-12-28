@@ -95,6 +95,8 @@ def main(role):
         pub.publish(array)
 
     if role == "health":
+        from sparx_power import Power
+        power = Power()
         roles = os.environ["ROLES"].split()
         while rclpy.ok():
             items = []
@@ -109,6 +111,7 @@ def main(role):
                 items.append((name + "/systemd", DiagnosticStatus.ERROR if error or
                               not running else DiagnosticStatus.OK,
                               error or fields.get("SubState", "unknown"), fields))
+            items.append(power.diagnostic(DiagnosticStatus))
             report(items)
             rclpy.spin_once(node, timeout_sec=2)
         return
