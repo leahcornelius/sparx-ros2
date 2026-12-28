@@ -60,11 +60,21 @@ Finding SparX, tested on recordings only: 36 of 36 views from Drive01 were place
 
 ## Joining two maps
 
+```bash
+~/sparx-ab/deployment/analysis/offline_v3/join.sh Room02 Corridor01 NewName
+```
+
+Offline, no SparX needed. The first map is kept as it is and the second is added to a copy. Names are as in `--from`. The second must be a map from one drive, not one that was continued or joined. It joins by itself only when the maps share at least 3 m2 of floor and no other position fits half as well. Otherwise it saves a picture of the best three in `live-maps/`, and you run it again with `--pick 1`, `2` or `3`. It refuses a join that bends the added drive by more than 6 cm (median), 15 cm or 3 deg. Finished maps go to Studio.
+
+Tested 28 December 2026: three other drives in the same room were placed without help, and five pairs cut so they hardly or never overlap were not accepted. Room02 and Corridor01 share only a doorway, so it asks. With choice 1 it matched the position found by hand within 1 cm and 0.2 deg, shifted the drive 3.1 cm (median) and 4.4 cm (worst), and SparX was found from 11 of 11 recorded views. Took 1 min 51 s. **For a map that joins without asking, overlap well: start the second drive inside the first area, with doors as they were.**
+
+Earlier, by hand:
+
 Tried once, 28 December 2026: Corridor01 onto Room02, saved as `RoomCorridor01`, which `--from` can continue. The corridor drive saw into the room through its open door. That overlap placed one map on the other, and three separate parts of the drive agreed within about 2 cm and 0.3 deg. The runner-up position put walls across open floor.
 
 `join_maps.py` then replays the second drive onto the first map. With the map builder's normal search it bent the join by 20 deg, so the tool limits it. The corridor path ended up 3.7 cm (median) and at most 4.7 cm from where the overlap put it. SparX was found correctly on the joined map from 11 of 11 recorded views, 3 in the room and 8 in the corridor. Those views come from drives on the map or the same evening, so this is not an independent test.
 
-Finding the overlap is still a set of one-off scripts and a look by eye, not one command. The room door was closed when Room02 was made (owner confirmed), so `RoomCorridor01` has a wall across the doorway. **Use `RoomCorridor02`:** the room part was rebuilt with `keep_graph.py --hide`, ignoring laser hits on the closed door (5% of readings), then joined again. The doorway is clear and about 65 cm wide on the map, and SparX is still found from 11 of 11 views. Clear on the map does not mean drivable: SparX tips on that threshold.
+The room door was closed when Room02 was made (owner confirmed), so `RoomCorridor01` has a wall across the doorway. **Use `RoomCorridor02`:** the room part was rebuilt with `keep_graph.py --hide`, ignoring laser hits on the closed door (5% of readings), then joined again. The doorway is clear and about 65 cm wide on the map, and SparX is still found from 11 of 11 views. Clear on the map does not mean drivable: SparX tips on that threshold.
 
 ## Limits
 
