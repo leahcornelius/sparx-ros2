@@ -34,11 +34,11 @@ class Tests(unittest.TestCase):
         self.assertTrue(monitor.stale(0, 60, 76))
 
     def test_services(self):
-        for user, roles, _ in install.HOSTS.values():
-            for role in roles.split() + ["health"]:
-                text = install.unit(user, roles, role)
+        for host in install.HOSTS.values():
+            for role in (*host.services, "health"):
+                text = install.unit(host.user, host.watched, role)
                 for expected in ("Restart=always", "StartLimitIntervalSec=0",
-                                 "run.sh " + role, "User=" + user):
+                                 "run.sh " + role, "User=" + host.user):
                     self.assertIn(expected, text)
 
 

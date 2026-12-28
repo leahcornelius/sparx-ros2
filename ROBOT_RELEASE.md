@@ -26,7 +26,7 @@ On a Jazzy Linux host with colcon and the package dependencies installed, from t
 
 Build firmware with PlatformIO in firmware/esp32-motor using pio run. This does not flash the ESP32. Review dependencies and pin tool versions before a release.
 
-Sensor vendor drivers are still external dependencies. Existing deployment/install.py targets the original home workspace paths and is not a fresh-machine installer. Do not rerun it against the consolidated workspace until paths and calibration have been reviewed.
+Sensor vendor drivers are still external dependencies. deployment/install.py targets the original home workspace paths and is not a fresh-machine installer. It installs the support services only, never the legacy base or the guard. Older copies of it unmask and start the legacy base, so do not run them on the Pi 3. See [the installer notes](deployment/README.md).
 
 ## Deployment
 
