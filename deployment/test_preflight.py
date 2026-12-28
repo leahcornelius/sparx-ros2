@@ -106,8 +106,25 @@ class PreflightTests(unittest.TestCase):
                 new.write_text(yaml.safe_dump(data))
                 with self.assertRaises(SystemExit):
                     guard_preflight.main()
-                with patch("sys.argv", args + ["--approved-throttle-delta"]):
-                    self.assertEqual(guard_preflight.main(), 0)
+                throttle, steering = "--approved-throttle-delta", "--approved-steering-delta"
+
+                def accepts(*flags):
+                    with patch("sys.argv", [*args, *flags]):
+                        try:
+                            return guard_preflight.main() == 0
+                        except SystemExit:
+                            return False
+                self.assertTrue(accepts(throttle))
+                self.assertFalse(accepts(throttle, steering))
+                # The steering flip made on the robot on 28 December.
+                params["invert_steering"] = not params["invert_steering"]
+                new.write_text(yaml.safe_dump(data))
+                self.assertTrue(accepts(throttle, steering))
+                self.assertFalse(accepts(throttle))
+                self.assertFalse(accepts(steering))
+                params["max_throttle_cmd"] = 900
+                new.write_text(yaml.safe_dump(data))
+                self.assertFalse(accepts(throttle, steering))
 
     def test_diagnostics_exact_requests_and_role_scope(self):
         command = sparx_diagnostics.command_for

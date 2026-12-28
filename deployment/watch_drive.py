@@ -1,8 +1,9 @@
 """Log what the guard does while someone else drives. Never sends control.
 
-Prints a line each time the state changes. Press Enter at the moment you cause a
-fault, and it reports how long the ESP32 took to report neutral. Allow about
-0.3 s for your own reaction. Ctrl-C ends it.
+Prints a line each time the state changes. While the robot is driving, press
+Enter just before you cause a fault. It then reports how long the ESP32 took to
+report neutral, including your own delay. NEUTRAL is the only passing result.
+Ctrl-C ends it.
 """
 import select
 import sys
@@ -14,19 +15,35 @@ SHOWN = ("owner", "armed", "stop", "output", "feedback", "failsafe", "reason", "
 
 
 def log(states, pressed, clock=time.monotonic):
-    start, last, mark = clock(), None, None
-    for state in states:
-        now = clock()
-        view = {key: state[key] for key in SHOWN}
-        if pressed():
-            mark = now
-            print(f"{now - start:8.2f}  MARK, output {state['feedback']}", flush=True)
-        if view != last:
-            print(f"{now - start:8.2f}  {view}", flush=True)
-            last = view
-        if mark is not None and state["feedback"] == [0, 0]:
-            print(f"{now - start:8.2f}  NEUTRAL {now - mark:.2f} s after the mark", flush=True)
-            mark = None
+    start, last, mark, moved = clock(), None, None, None
+    try:
+        for state in states:
+            now = clock()
+            view = {key: state[key] for key in SHOWN}
+            output = state["feedback"]
+            driving = output is not None and output != [0, 0]
+            if pressed():
+                if driving:
+                    mark = now
+                    print(f"{now - start:8.2f}  MARK, output {output}", flush=True)
+                else:
+                    mark = None
+                    when = ("it has not driven yet" if moved is None else
+                            f"its last output was {now - moved:.2f} s earlier")
+                    print(f"{now - start:8.2f}  NO RESULT: the robot was not driving when "
+                          f"you pressed Enter, {when}. Repeat the check", flush=True)
+            if driving:
+                moved = now
+            if view != last:
+                print(f"{now - start:8.2f}  {view}", flush=True)
+                last = view
+            if mark is not None and output == [0, 0]:
+                print(f"{now - start:8.2f}  NEUTRAL {now - mark:.2f} s after the mark",
+                      flush=True)
+                mark = None
+    finally:
+        if mark is not None:
+            print("NO RESULT: neutral was never reported after the last mark", flush=True)
 
 
 def enter_pressed():

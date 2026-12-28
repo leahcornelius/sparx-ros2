@@ -35,25 +35,38 @@ if name == "systemctl":
         s["starts"] += 1
         s["pid"], s["state"], s["result"] = 100 + s["starts"], "active", "success"
         s["log"] = [s["started"]]
+        if s["starts"] >= s["from_start"]:
+            s.update(s["on_start"])
     elif verb == "stop":
         s["pid"], s["state"], s["result"] = 0, s["ends"], s["end_result"]
         s["log"] += ["Shutdown 1/3 ARM 4 0: OK", s["stopped"]]
+        s.update(s["on_stop"])
     elif verb == "show" and args[-1] == "sparx-base.service":
         print("LoadState=masked\\nActiveState=" + s["base"] + "\\nMainPID=0")
     elif verb == "show":
         print("LoadState=loaded\\nActiveState=%%s\\nMainPID=%%s\\nResult=%%s" %% (
             s["state"], s["pid"], s["result"]))
-        print("InvocationID=%%s\\nDropInPaths=\\nNeedDaemonReload=no" %% s["starts"])
+        print("InvocationID=%%s\\nDropInPaths=\\nNeedDaemonReload=%%s" %% (
+            s["starts"], s["reload"]))
+        print("UnitFileState=" + s["boot"])
+        if s["exits"]:
+            s["pid"] = 0
 elif name == "journalctl":
     print("\\n".join(s["log"]))
 elif name == "ss" and "-Hltnp" in args:
-    print('LISTEN 0 100 0.0.0.0:9443 0.0.0.0:* users:(("python3",pid=%%s,fd=9))' %% s["pid"])
+    s["listening"] and print('LISTEN 0 100 0.0.0.0:9443 0.0.0.0:* users:(("python3",pid=%%s,fd=9))' %% s["pid"])
 elif name == "ss":
-    print("0 0 192.0.2.1:9443 192.0.2.2:5000\\n" * s["clients"], end="")
+    print("0 0 192.0.2.1:9443 192.0.2.2:5000\\n" * s["clients"][0], end="")
+    if len(s["clients"]) > 1:
+        s["clients"].pop(0)
+    s["pid"] += s["restarts"]
 elif name == "fuser":
     pids = [str(p) for p in ([s["pid"]] if s["pid"] else []) + s["others"]]
     print(" ".join(pids), end="")
     code = 0 if pids else 1
+for target, text in s["writes"].items():
+    Path(target).write_text(text)
+s["writes"] = {}
 path.write_text(json.dumps(s))
 sys.exit(code)
 """ % sys.executable
@@ -106,7 +119,9 @@ class Making(Base):
         self.assertIn("pi_guard/voltage.py", self.new.release.sums)
         subprocess.run(["sha256sum", "--strict", "-c", gr.LIST], cwd=self.tmp / "again",
                        check=True, capture_output=True)
-        self.assertTrue((self.tmp / "again/guard_release.py").is_file())
+        for name in gr.TOOLS:
+            self.assertEqual((self.tmp / "again/deployment" / name).read_bytes(),
+                             (REPO / "deployment" / name).read_bytes())
 
     def test_bad_lists_are_refused(self):
         text = self.new.release.text
@@ -131,6 +146,14 @@ class Making(Base):
         code = "".join(path.read_text() for path in (REPO / "pi_guard").glob("*.py"))
         for text in (gr.STARTED, gr.STOPPED, gr.TTY):
             self.assertIn(text, code)
+        # The rollback warning recognises a guard with limits by this name.
+        if (REPO / "deployment/guard-limits.example.json").exists():
+            self.assertIn("limits.json", (REPO / "pi_guard/service.py").read_text())
+        # The Pi has only this folder, so its tools must import from it alone.
+        for tool in ("guard_preflight", "check_esp_watchdog"):
+            subprocess.run([sys.executable, "-B", "-c", f"import deployment.{tool} as tool; "
+                            f"assert tool.__file__.startswith({str(self.tmp)!r})"],
+                           cwd=self.tmp / "real", check=True)
 
     def test_versions_with_the_stale_reply_fault_are_refused(self):
         for commit in gr.FAULTY.values():
@@ -165,7 +188,9 @@ class OnPi(Base):
             path.chmod(0o755)
         self.set(calls=[], fail=[], starts=0, pid=0, state="inactive", result="success",
                  base="inactive", ends="inactive", end_result="success", log=[],
-                 started=gr.STARTED, stopped=gr.STOPPED, clients=1, others=[])
+                 started=gr.STARTED, stopped=gr.STOPPED, clients=[1], others=[],
+                 boot="enabled", reload="no", listening=True, exits=False, restarts=0,
+                 from_start=1, on_start={}, on_stop={}, writes={})
         account = SimpleNamespace(pw_name="sparx-guard", gr_name="sparx-guard")
         for patcher in (
                 patch.dict(os.environ, FAKE=str(self.tmp),
@@ -346,14 +371,111 @@ class OnPi(Base):
         self.refused("Press Software stop", self.pi.test, self.old.release)
         self.latch(True)
         self.assertEqual(self.get()["starts"], 0)
-        self.set(clients=0)
+        self.set(clients=[0])
         self.refused("Studio is not connected", self.pi.test, self.old.release)
-        self.set(clients=1, pid=0, state="inactive", started="waiting")
+        self.set(clients=[1], pid=0, state="inactive", started="waiting")
         self.refused("verified start", self.pi.test, self.old.release)
         self.assertFalse(self.pi.store.exists())
 
+    def test_any_fault_during_the_five_stops_fails_the_test(self):
+        unlatched = {str(self.pi.latch): self.pi.latch.read_text().replace("true", "false", 1)}
+        faults = (
+            (dict(on_start=dict(pid=0)), "did not start"),
+            (dict(on_start=dict(exits=True)), "exited while starting"),
+            (dict(listening=False), "verified start"),
+            (dict(on_start=dict(others=[77])), "serial port open: .*77"),
+            (dict(on_start=dict(writes=unlatched)), "Press Software stop"),
+            (dict(clients=[1, 0]), "Studio is not connected"),
+            (dict(restarts=1), "restarted by itself"),
+            (dict(on_stop=dict(others=[77])), "serial port open: .*77"),
+            (dict(on_stop=dict(writes=unlatched)), "Press Software stop"),
+            (dict(from_start=2, on_start=dict(pid=0)), "did not start"),
+            (dict(on_stop=dict(writes={str(self.pi.code / "service.py"): "changed = 1\n"})),
+             "changed during the test"),
+        )
+        normal = self.get()
+        code = (self.pi.code / "service.py").read_text()
+        for fault, message in faults:
+            expected = (["start", "stop"] if "on_stop" in fault else
+                        ["start", "stop", "start"] if "from_start" in fault else ["start"])
+            if "changed" in message:
+                expected.append("start")
+            with self.subTest(fault), patch.object(gr, "CYCLES", 1):
+                self.set(**{**normal, **fault})
+                self.latch(True)
+                with self.assertRaisesRegex(gr.ReleaseError, message):
+                    quiet(self.pi.test, self.old.release)
+                self.assertFalse(list(self.pi.store.glob("*/" + gr.PASSED)))
+                # It must stop at once, before another start or stop.
+                calls = [call.split()[1] for call in self.get()["calls"]
+                         if call.startswith(("systemctl start", "systemctl stop"))]
+                self.assertEqual(calls, expected)
+                (self.pi.code / "service.py").write_text(code)
+
+    def test_files_are_on_disk_before_they_are_used(self):
+        """Losing power after an install must not leave empty files."""
+        events, fsync = [], os.fsync
+        rename, replace = Path.rename, Path.replace
+
+        def sync(handle):
+            events.append(os.readlink(f"/proc/self/fd/{handle}"))
+            fsync(handle)
+
+        def move(original):
+            def moved(path, target):
+                for item in (*path.rglob("*"), path):
+                    self.assertIn(str(item), events, f"{item} was not flushed")
+                original(path, target)
+                events.append("moved " + str(target))
+            return moved
+        with patch.object(os, "fsync", sync), patch.object(Path, "replace", move(replace)), \
+                patch.object(Path, "rename", move(rename)):
+            self.pass_test()
+            # The old folder is already installed, so only its new name needs flushing.
+            events.extend(map(str, (self.pi.code, *self.pi.code.rglob("*"))))
+            self.install(self.new)
+        for target, folder in ((self.pi.code, self.pi.code.parent),
+                               (self.pi.unit, self.pi.system),
+                               (self.pi.store / self.old.commit, self.pi.store),
+                               (self.pi.store / self.old.commit / gr.PASSED,
+                                self.pi.store / self.old.commit)):
+            after = events[events.index("moved " + str(target)):]
+            self.assertIn(str(folder), after)
+        copy, = self.pi.store.glob("replaced-*")
+        for path in copy.rglob("*"):
+            self.assertIn(str(path), events)
+
+    def test_losing_the_throttle_cap_needs_the_flag(self):
+        limits = self.commit("limits.json")
+        self.pass_test()
+        self.install(limits)
+        # Without a limits file there is no chosen cap to lose, but still say so.
+        self.assertIn("WARNING", quiet(self.pi.rollback, self.old.commit))
+        self.install(limits)
+        self.pi.limits.parent.mkdir()
+        self.pi.limits.write_text("{}")
+        self.refused("--without-limits", self.pi.rollback, self.old.commit)
+        self.refused("--without-limits", self.pi.install, self.new.release, self.new.folder,
+                     replace_unverified=True)
+        self.assertIn("WARNING", quiet(self.pi.rollback, self.old.commit, True))
+        self.assert_installed(self.old)
+        self.assertNotIn("WARNING", self.install(limits))
+
+    def test_check_needs_a_running_guard_that_starts_at_boot(self):
+        running = dict(pid=50, state="active", boot="enabled", reload="no")
+        for change, message in (
+                (dict(pid=0, state="failed"), "not running. It is failed"),
+                (dict(pid=0, state="inactive"), "not running. It is inactive"),
+                (dict(boot="disabled"), "does not start at boot"),
+                (dict(reload="yes"), "has not loaded")):
+            self.set(**{**running, **change})
+            with self.subTest(message):
+                self.refused(message, self.pi.check, self.old.release)
+        self.set(**running)
+        self.assertEqual(quiet(self.pi.check, self.old.release).count("PASS"), 3)
+
     def test_check_reports_every_difference(self):
-        self.assertIn("PASS: only the guard", quiet(self.pi.check, self.old.release))
+        self.set(pid=50, state="active")
         (self.pi.code / "extra.py").write_text("")
         (self.pi.code / "service.py").chmod(0o666)
         self.pi.code.chmod(0o777)
@@ -375,7 +497,9 @@ class OnPi(Base):
                 self.set(pid=0, state="inactive")
                 quiet(gr.main, ["install", self.new.commit, str(self.new.list)])
                 self.assert_installed(self.new)
+                self.set(pid=50, state="active")
                 quiet(gr.main, ["check", self.new.commit, str(self.new.list)])
+                self.set(pid=0, state="inactive")
                 with self.assertRaisesRegex(SystemExit, "STOP: .*not a known good"):
                     gr.main(["rollback", self.new.commit])
                 quiet(gr.main, ["rollback", self.old.commit])

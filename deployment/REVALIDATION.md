@@ -17,7 +17,7 @@ sudo find /etc/udev/rules.d -maxdepth 1 -type f -name '*sparx*' -print -exec sha
 sudo ss -ltnp 'sport = :9443'
 ```
 
-Compare source and service hashes with the reviewed commit. Compare a protected copy of the effective guard YAML with the original pre-guard YAML using `python3 -B -m deployment.guard_preflight original.yaml --staged installed-guard.yaml --approved-throttle-delta`. This allows the owner-verified throttle reversal and manual arming setting only. Keep the protected YAML and TLS identities off Git.
+Compare source and service hashes with the reviewed commit. Compare a protected copy of the effective guard YAML with the original pre-guard YAML using `python3 -B -m deployment.guard_preflight original.yaml --staged installed-guard.yaml --approved-throttle-delta --approved-steering-delta`. This allows only the owner-verified throttle reversal, the steering flip of 28 December 2026 and the manual arming setting. Keep the protected YAML and TLS identities off Git.
 
 ## 2. Repeat the five-stop test
 

@@ -7,15 +7,16 @@ and their checksum list. Run this again whenever the guard changes:
 
 Copy that folder to the Pi 3 and run the copy of this script inside it:
 
-    sudo python3 -I FOLDER/guard_release.py check COMMIT FOLDER/SHA256SUMS
-    sudo python3 -I FOLDER/guard_release.py test COMMIT FOLDER/SHA256SUMS
-    sudo python3 -I FOLDER/guard_release.py install COMMIT FOLDER/SHA256SUMS
-    sudo python3 -I FOLDER/guard_release.py rollback COMMIT
+    sudo python3 -I FOLDER/deployment/guard_release.py check COMMIT FOLDER/SHA256SUMS
+    sudo python3 -I FOLDER/deployment/guard_release.py test COMMIT FOLDER/SHA256SUMS
+    sudo python3 -I FOLDER/deployment/guard_release.py install COMMIT FOLDER/SHA256SUMS
+    sudo python3 -I FOLDER/deployment/guard_release.py rollback COMMIT
 
 A version is known good once it passes the five-stop test on this robot. Only
 then is a copy kept that rollback can use. Install and rollback leave the guard
 stopped. Nothing here arms the motors, clears a stop latch or changes
-calibration. ROBOT_CHECKS.md has the full procedure.
+calibration. ROBOT_CHECKS.md has the full procedure. The folder also holds the
+other check tools that must run on the Pi.
 """
 import argparse
 import datetime
@@ -39,6 +40,8 @@ TTY = ("/dev/serial/by-id/"
        "usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0")
 LIST = "SHA256SUMS"
 PASSED = "PASSED.json"
+# Copied from the checkout that makes the release, like this script. Not installed.
+TOOLS = ("guard_release.py", "guard_preflight.py", "check_esp_watchdog.py")
 STARTED = "ESP32 startup verified: disarmed and neutral."
 STOPPED = "Shutdown: disarmed and neutral"
 CYCLES = 5
@@ -97,7 +100,8 @@ def make_release(repo, revision, folder):
     folder.mkdir(parents=True)
     write_tree(folder, files)
     (folder / LIST).write_text(text)
-    shutil.copyfile(__file__, folder / Path(__file__).name)
+    for name in TOOLS:
+        shutil.copyfile(Path(__file__).with_name(name), folder / "deployment" / name)
     return commit
 
 
@@ -107,6 +111,24 @@ def write_tree(folder, files):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         path.chmod(0o644)
+
+
+def flush(*paths):
+    """Force files and folder entries to disk, so losing power cannot empty them."""
+    for path in paths:
+        handle = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+
+
+def flush_tree(folder):
+    flush(*folder.rglob("*"), folder)
+
+
+def uses_limits(files):
+    return b"limits.json" in files.get("pi_guard/service.py", b"")
 
 
 class Release:
@@ -166,6 +188,7 @@ class Pi:
         self.store = root / "var/backups/sparx-guard-releases"
         self.latch = root / "var/lib/sparx-guard/interlock.json"
         self.calibration = root / "etc/sparx-guard/base.yaml"
+        self.limits = root / "etc/sparx-guard/limits.json"
         self.tty = root / TTY.lstrip("/")
         self.lock = root / "run/lock/sparx-guard-release.lock"
 
@@ -174,7 +197,7 @@ class Pi:
     def show(self, name=GUARD):
         text = output("systemctl", "--no-pager", "show", "--property=" + ",".join((
             "LoadState", "ActiveState", "MainPID", "Result", "InvocationID",
-            "DropInPaths", "NeedDaemonReload")), name)
+            "DropInPaths", "NeedDaemonReload", "UnitFileState")), name)
         return dict(line.split("=", 1) for line in text.splitlines())
 
     def installed(self):
@@ -280,20 +303,29 @@ class Pi:
 
     def check(self, release):
         state = self.show()
-        print(f"Guard is {state['ActiveState']}, PID {state['MainPID']}")
+        print(f"Guard is {state['ActiveState']}, PID {state['MainPID']}, "
+              f"{state['UnitFileState'] or 'not installed'} at boot")
         print("Service drop-ins:", state["DropInPaths"] or "none")
         if self.calibration.is_file():
             print(f"{digest(self.calibration.read_bytes())}  {self.calibration}")
         problems = self.differences(release)
         if state["NeedDaemonReload"] == "yes":
             problems.append("systemd has not loaded the current service file")
+        if not problems:
+            print(f"PASS: installed guard matches {release.commit}")
         try:
             self.one_writer(state["MainPID"])
+            print("PASS: only the guard can use the serial port")
         except ReleaseError as error:
             problems.append(str(error))
+        running = state["ActiveState"] == "active" and state["MainPID"] != "0"
+        if not running:
+            problems.append(f"The guard is not running. It is {state['ActiveState']}")
+        if state["UnitFileState"] != "enabled":
+            problems.append("The guard does not start at boot")
+        if running and state["UnitFileState"] == "enabled":
+            print("PASS: the guard is running and starts at boot")
         need(not problems, "Check failed:\n  " + "\n  ".join(problems))
-        print(f"PASS: installed guard matches {release.commit}")
-        print("PASS: only the guard can use the serial port")
 
     # install and rollback
 
@@ -309,7 +341,18 @@ class Pi:
                 print(f"Ignoring {folder}: {error}")
         return good
 
-    def install(self, release, folder, replace_unverified=False):
+    def keep_limits(self, files, without_limits):
+        """An older guard ignores limits.json, which would silently lift its throttle cap."""
+        if uses_limits(files):
+            return
+        need(without_limits or not self.limits.exists(),
+             f"This version ignores {self.limits}, so your throttle cap would no longer "
+             "apply. To continue anyway, add --without-limits and keep Studio's cap low")
+        if self.limits.exists() or uses_limits(self.installed()):
+            print("WARNING: this version has no throttle cap, no throttle ramp and no "
+                  "low-voltage stop. Only Studio's speed setting limits it.")
+
+    def install(self, release, folder, replace_unverified=False, without_limits=False):
         files = release.load(folder)
         self.require_stopped()
         if not self.differences(release):
@@ -319,10 +362,11 @@ class Pi:
         need(known or replace_unverified,
              "The installed guard has not passed the five-stop test here, so there would be "
              "no way back to it. Test it first. To replace it anyway, add --replace-unverified")
+        self.keep_limits(files, without_limits)
         self.put(release, files)
         print(f"Installed {release.commit}. The guard is stopped.")
 
-    def rollback(self, commit):
+    def rollback(self, commit, without_limits=False):
         good = self.known_good()
         matches = [found for found in good if len(commit) >= 7 and found.startswith(commit)]
         need(len(matches) == 1, f"{commit} is not a known good version. "
@@ -332,6 +376,7 @@ class Pi:
         if not self.differences(release):
             print("Already installed. Nothing was changed.")
             return
+        self.keep_limits(files, without_limits)
         self.put(release, files)
         print(f"Rolled back to {release.commit}. The guard is stopped.")
 
@@ -356,6 +401,9 @@ class Pi:
             shutil.copytree(self.code, backup / "pi_guard")
         if old_unit is not None:
             write_tree(backup, {UNIT: old_unit})
+        flush_tree(new)
+        flush_tree(backup)
+        flush(self.store)
         print("Copy of the replaced files:", backup)
         self.require_stopped()
         # A lost SSH session or Ctrl-C must not land between the two renames.
@@ -366,6 +414,7 @@ class Pi:
                 if had_code:
                     self.code.rename(old)
                 new.rename(self.code)
+                flush(self.code.parent)
                 self.put_unit(unit)
                 problems = self.differences(release)
                 need(not problems, "\n  ".join(problems))
@@ -376,6 +425,7 @@ class Pi:
                     old.rename(self.code)
                 elif not had_code and self.code.exists():
                     self.code.rename(new)
+                flush(self.code.parent)
                 self.put_unit(old_unit)
                 print("Failed. The previous files are back in place.")
                 raise
@@ -388,12 +438,15 @@ class Pi:
     def put_unit(self, data):
         if data is None:
             self.unit.unlink(missing_ok=True)
+            flush(self.system)
         elif not self.unit.exists() or self.unit.read_bytes() != data:
             temp = self.unit.with_name(GUARD + ".new")
             try:
                 temp.write_bytes(data)
                 temp.chmod(0o644)
+                flush(temp)
                 temp.replace(self.unit)
+                flush(self.system)
             finally:
                 temp.unlink(missing_ok=True)
         else:
@@ -489,7 +542,9 @@ class Pi:
             temp = Path(tempfile.mkdtemp(prefix="saving-", dir=self.store))
             write_tree(temp, self.installed())
             (temp / LIST).write_text(release.text)
+            flush_tree(temp)
             temp.rename(folder)
+            flush(self.store)
         need(read_list(folder / LIST, release.commit).sums == release.sums,
              f"{folder} holds a different checksum list. Inspect it")
         release.load(folder)
@@ -498,7 +553,9 @@ class Pi:
             commit=release.commit, cycles=cycles,
             finished=datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         ), indent=1) + "\n")
+        flush(temp)
         temp.replace(folder / PASSED)
+        flush(folder)
         print("Results:", folder / PASSED)
 
 
@@ -521,6 +578,9 @@ def main(argv=None):
         if name == "install":
             command.add_argument("--replace-unverified", action="store_true",
                                  help="replace a guard that never passed the test here")
+        if name in ("install", "rollback"):
+            command.add_argument("--without-limits", action="store_true",
+                                 help="accept a version that ignores limits.json")
     args = parser.parse_args(argv)
     try:
         if args.command == "release":
@@ -538,11 +598,12 @@ def main(argv=None):
             except BlockingIOError:
                 raise ReleaseError("Another guard release command is running") from None
             if args.command == "rollback":
-                pi.rollback(args.commit)
+                pi.rollback(args.commit, args.without_limits)
                 return
             release = read_list(args.list, args.commit)
             if args.command == "install":
-                pi.install(release, args.list.resolve().parent, args.replace_unverified)
+                pi.install(release, args.list.resolve().parent, args.replace_unverified,
+                           args.without_limits)
             else:
                 getattr(pi, args.command)(release)
     except (ReleaseError, OSError, subprocess.SubprocessError) as error:

@@ -6,12 +6,16 @@ Ten checks from the 28 December 2026 audit, in the order to run them. Checks 1 t
 
 ## Always stop when
 
-- a command prints `STOP:` or `FAIL`, or a result differs from the one given here
+- a command prints `STOP:`, `FAIL` or `NO RESULT`, or a result differs from the one given here
 - motor feedback is unknown, or output is not zero when nobody is driving
 - a new undervoltage or USB disconnect line appears in the kernel log
 - a track moves unexpectedly. Press the physical E-stop first, then investigate
 
-Leave motor power isolated, save the output, and do not edit a latch or skip a checksum. Save the guard's log with `sudo journalctl -b -u sparx-guard.service --no-pager > ~/guard-$(date +%s).log`.
+`NO RESULT` means the check did not test anything, so set it up again and repeat it. For the others, leave motor power isolated, save the output, and do not edit a latch or skip a checksum.
+
+While the guard is running, never open the serial port with another program. The guard cannot block one started with sudo.
+
+Save the guard's log with `sudo journalctl -b -u sparx-guard.service --no-pager > ~/guard-$(date +%s).log`.
 
 ## Prepare
 
@@ -36,13 +40,13 @@ Leave motor power isolated, save the output, and do not edit a latch or skip a c
 
    ```bash
    C=3af9f35
-   guard() { sudo python3 -I ~/guard-release-$C/guard_release.py "$1" $C ~/guard-release-$C/SHA256SUMS "${@:2}"; }
+   guard() { sudo python3 -I ~/guard-release-$C/deployment/guard_release.py "$1" $C ~/guard-release-$C/SHA256SUMS "${@:2}"; }
    sudo journalctl -kb --no-pager | grep -Ei 'under.?voltage|cp210|ttyUSB|usb .*disconnect|throttl' | tail -20
    ```
 
    Expect no recent undervoltage or disconnect lines. Fix the supply before going on if there are any.
 
-5. In WSL, start Studio in live mode and check that Drive shows feedback. In a second WSL terminal in `deployment-work`, have this ready. It logs every change and sends no control. Press Enter in it at the moment you cause a fault.
+5. In WSL, start Studio in live mode and check that Drive shows feedback. In a second WSL terminal in `deployment-work`, have this ready. It logs every change and sends no control. To time a fault, press Enter in it just before you cause the fault, while the robot is still driving. Only a `NEUTRAL` line is a result.
 
    ```bash
    python3 -B -m deployment.watch_drive
@@ -57,9 +61,16 @@ guard check
 sudo sha256sum /etc/sparx/base.yaml /etc/sparx-guard/base.yaml
 ```
 
-**Expect** two `PASS` lines and no unexplained service drop-ins. Record both calibration hashes. Compare the calibration itself with [the preflight](GUARD_ROLLOUT.md#installed-file-reconciliation). The accepted differences are manual arming, the corrected throttle direction and the steering flip made on 28 December.
+**Expect** three `PASS` lines and no unexplained service drop-ins. Record both calibration hashes. Then compare the calibration with the original:
 
-**Stop** if a file differs. Send the output for review before replacing anything.
+```bash
+(cd ~/guard-release-$C && sudo python3 -B -m deployment.guard_preflight /etc/sparx/base.yaml \
+  --staged /etc/sparx-guard/base.yaml --approved-throttle-delta --approved-steering-delta)
+```
+
+**Expect** it to print both calibrations and no error. It accepts only three differences: manual arming, the corrected throttle direction and the steering flip made on 28 December.
+
+**Stop** if a file or any other calibration value differs. Send the output for review before replacing anything.
 
 ### 2. One motor program (audit 8)
 
@@ -99,10 +110,10 @@ sudo systemctl start sparx-guard.service
 
 **Expect** `Shutdown: disarmed and neutral` before you install. Then repeat checks 1 to 3 on the new version.
 
-To go back, stop the guard, then run the line below with the old commit and start the guard again. It accepts only versions that passed check 3 on this robot.
+To go back, stop the guard, then run the line below with the old commit and start the guard again. It accepts only versions that passed check 3 on this robot. `3af9f35` has no throttle cap, ramp or low-voltage stop. If you have set `/etc/sparx-guard/limits.json`, the script refuses until you add `--without-limits`. Keep Studio's speed low afterwards.
 
 ```bash
-sudo python3 -I ~/guard-release-$C/guard_release.py rollback 3af9f35
+sudo python3 -I ~/guard-release-$C/deployment/guard_release.py rollback 3af9f35
 ```
 
 If the old guard fails check 3 and the new one is the fix, `guard install --replace-unverified` allows it. The replaced files are copied, but there is then no known good version to return to.
@@ -113,13 +124,18 @@ Only after the new guard has passed 1 to 3, so that one thing changes at a time.
 
 - Save and verify the copy of the old firmware first. It is the only way back.
 - The start line `INFO build=1.1` shows that the new firmware is on the board. The old firmware prints no `INFO` line.
-- Run that release's `deployment/check_esp_watchdog.py` only after flashing. It fails on the old firmware by design.
+- After flashing, run the watchdog check from the release folder, with the guard stopped. It fails on the old firmware by design.
+
+  ```bash
+  sudo systemctl stop sparx-guard.service
+  (cd ~/guard-release-$C && sudo python3 -B -m deployment.check_esp_watchdog)
+  ```
 
 **Expect** every bench check there to pass. Then repeat check 3. If you roll the firmware back, repeat check 3 again.
 
 ### 4. Serial unplug (audit 5)
 
-Start `watch_drive`. In Studio reset the stop, claim, arm and hold a low throttle. Press Enter in the log as you unplug the ESP32's USB cable. Release the controls, wait 10 s and plug it back in.
+Start `watch_drive`. In Studio reset the stop, claim, arm and hold a low throttle. Unplug the ESP32's USB cable while it is driving. Release the controls, wait 10 s and plug it back in.
 
 **Expect** the owner to clear and feedback to become unknown (`None`) within 1 s. After reconnecting, nothing is armed or owned and no output returns by itself. Then restart the guard:
 
@@ -133,9 +149,9 @@ This one stop may report `disarm unconfirmed`, because the old connection is gon
 
 ### 5. Controller loss (audit 2)
 
-With `watch_drive` running, claim, arm and hold LB with the stick forward. Press Enter as you remove the controller's batteries. Repeat by walking out of range, and by pulling the cable if you use one.
+With `watch_drive` running, claim, arm and hold LB with the stick forward. Press Enter just before you remove the controller's batteries, and keep the stick and LB held. Repeat by walking out of range, and by pulling the cable if you use one.
 
-**Expect** `NEUTRAL` within 1 s of each mark, which includes your reaction time. One second is a proposed limit, so record the actual times.
+**Expect** `NEUTRAL` within 1 s of each mark. That time includes your own delay, so the real one is shorter. One second is a proposed limit, so record the actual times.
 
 **Stop** if output is still not zero after 2 s. Press Software stop. This is audit finding H4 and must be fixed before any powered check.
 
@@ -147,7 +163,9 @@ Needs a guard with the H1 fix. `3af9f35` fails this check. Reset the stop, claim
 python3 -B -m deployment.late_stop 200
 ```
 
-**Expect** `PASS`, and Studio showing the stop latched. Then drive from one Studio window and press **Software stop** in a second. Expect the same.
+Keep holding the throttle until it finishes. It prints `NO RESULT` if the robot was not driving or the stop was already latched.
+
+**Expect** `PASS`, and Studio showing the stop latched. A stop later than about 0.3 s is lost and depends on Studio sending it again, so use a Studio with that fix. Then reset the stop, drive from one Studio window and press **Software stop** in a second. Expect the same.
 
 ### 7. Long idle and reboots (audit 10)
 

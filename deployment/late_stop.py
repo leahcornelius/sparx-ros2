@@ -10,9 +10,15 @@ from deployment.watch_neutral import connect, pi3
 
 
 def late_stop(tls, delay_ms):
-    """Answer one challenge late, then return the guard's next state."""
+    """Answer one challenge late, then return the guard's next state.
+
+    Refuses unless the robot is driving, because otherwise the stop proves nothing.
+    """
     with tls.makefile("rb") as stream:
         state = json.loads(stream.readline(2048))
+        if state["stop"] or not state["armed"] or state["feedback"] in (None, [0, 0]):
+            raise SystemExit("NO RESULT: hold a drive command in Studio, with the software "
+                             "stop reset, then run this again. Nothing was sent")
         time.sleep(delay_ms / 1000)
         reply = dict(action="stop", seq=state["seq"], nonce=state["nonce"])
         tls.sendall(json.dumps(reply).encode() + b"\n")
