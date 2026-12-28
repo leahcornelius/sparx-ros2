@@ -49,11 +49,11 @@ class Calibration:
                 raise ValueError("Invalid calibration: " + k)
 
     def convert(self, x, z):
-        def axis(val, dead, scale, maximum, invert):
+        def axis(val, dead, scale, maximum, invert, limit):
             if abs(val) < dead:
                 return 0
             return round(
-                max(-0.6, min(0.6, val / scale)) * maximum * (-1 if invert else 1)
+                max(-limit, min(limit, val / scale)) * maximum * (-1 if invert else 1)
             )
 
         return (
@@ -63,6 +63,7 @@ class Calibration:
                 self.max_linear_x,
                 self.max_throttle_cmd,
                 self.invert_throttle,
+                1.0,
             ),
             axis(
                 z,
@@ -70,6 +71,7 @@ class Calibration:
                 self.max_angular_z,
                 self.max_steering_cmd,
                 self.invert_steering,
+                0.6,
             ),
         )
 
@@ -399,7 +401,7 @@ class Guard:
         x, z, hold = msg.get("x"), msg.get("z"), msg.get("hold")
         if type(hold) != bool or any(
             type(v) not in (int, float) or not -limit <= v <= limit
-            for v, limit in ((x, 0.3), (z, 0.9))
+            for v, limit in ((x, 0.5), (z, 0.9))
         ):
             self.halt("Invalid input")
             raise ValueError("Invalid twist")

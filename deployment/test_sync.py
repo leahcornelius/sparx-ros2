@@ -172,3 +172,15 @@ class Sync(unittest.TestCase):
                 None, f"STATUS {self.g.last_ms} 0 0 0 0 1500 1500 0 300 500 500 0 0 0")):
             with self.assertRaisesRegex(OSError, "Frozen"):
                 self.g.exchange()
+
+    def test_full_throttle_preserves_steering_limit_and_deadman(self):
+        for action in ("claim", "input", "arm", "input"):
+            self.g.handle("test", dict(action=action, hold=False, x=0, z=0))
+        with patch.object(self.g, "exchange") as exchange:
+            self.g.handle("test", dict(action="input", hold=True, x=.5, z=.9))
+            exchange.assert_called_once_with("DRV", "1000 600", (True, (1000, 600)))
+            exchange.reset_mock()
+            self.g.handle("test", dict(action="input", hold=False, x=.5, z=.9))
+            exchange.assert_called_once_with("DRV", "0 0", (True, (0, 0)))
+        inverted = service.Calibration(invert_steering=True)
+        self.assertEqual(inverted.convert(-.5, .9), (-1000, -600))
