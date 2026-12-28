@@ -51,23 +51,34 @@ async def main():
                 _, ms, armed, failsafe, throttle, steer, rc1, rc2, age = line.split()
                 if int(ms) < driving["ms"] or failsafe != "1":
                     continue
-                if (armed, throttle, steer, rc1, rc2) != ("1", "0", "0", "1500", "1500"):
+                if (throttle, steer, rc1, rc2) != ("0", "0", "1500", "1500"):
                     raise RuntimeError(f"Unexpected watchdog telemetry: {line}")
+                if armed != "0":
+                    raise RuntimeError("ESP32 stayed armed after its timeout. "
+                                       f"This is firmware older than build 1.1: {line}")
                 if not 300 < int(age) <= 600:
                     raise RuntimeError(f"Unexpected watchdog telemetry age: {line}")
                 print(f"Watchdog telemetry: {line}", flush=True)
                 break
             else:
                 raise RuntimeError("No valid watchdog telemetry received")
+            try:
+                exchange("DRV 20000003 40 0", 20000003)
+            except OSError:
+                if "ERR 20000003 NOT_ARMED" not in peer.trace:
+                    raise
+                print("Late drive command refused.", flush=True)
+            else:
+                raise RuntimeError("ESP32 accepted a drive command after its timeout")
         finally:
             try:
-                exchange("STOP 20000003", 20000003)
+                exchange("STOP 20000004", 20000004)
             finally:
-                final = exchange("ARM 20000004 0", 20000004)
+                final = exchange("ARM 20000005 0", 20000005)
                 if final["armed"] or final["failsafe"] or final["output"] != (0, 0):
                     raise RuntimeError(f"Final disarm unconfirmed: {final}")
                 print("Final disarm and neutral feedback confirmed.", flush=True)
-        print("PASS: ESP32 reported watchdog timeout and neutral output.", flush=True)
+        print("PASS: ESP32 timed out to neutral, disarmed and refused a late command.", flush=True)
 
 
 if __name__ == "__main__":
