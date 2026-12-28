@@ -1,0 +1,26 @@
+{
+  "imu_samples": 34151,
+  "scan_samples": 1696,
+  "static_tf_messages": 2,
+  "imu_frame": "camera_accel_gyro_optical_frame",
+  "imu_rate_hz": 201.52857922516884,
+  "largest_imu_gap_ms": 9.923999999998045,
+  "early_yaw_rate_rad_s_mean": 0.008153780433693867,
+  "early_yaw_rate_rad_s_std": 0.0005258913091065037,
+  "late_yaw_rate_rad_s_mean": 0.008226101285760132,
+  "late_yaw_rate_rad_s_std": 0.000544720278834498,
+  "rf2o_samples": 1695,
+  "overlap_samples": 1695,
+  "rf2o_yaw_min_max_deg": [
+    -91.52424598751588,
+    91.44905171790678
+  ],
+  "imu_yaw_min_max_deg": [
+    -93.1532015290653,
+    89.46713435414553
+  ],
+  "rf2o_final_yaw_deg": -2.7851350937754735,
+  "imu_final_yaw_deg": -2.311544273217402,
+  "yaw_difference_rms_deg": 1.423673118793814,
+  "yaw_correlation": 0.9997836806551483
+}

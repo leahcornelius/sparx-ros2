@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<!-- Generated from cad_geometry.json and cad_mapping.yaml. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="sparx_generated">
+  <joint name="base_footprint_to_base_link" type="fixed">
+    <parent link="base_footprint"/><child link="base_link"/>
+    <origin xyz="-0.003308136217 0.000558096566 0.1922207254" rpy="0 0 0"/>
+  </joint>
+  <joint name="base_link_to_head_link" type="fixed">
+    <parent link="base_link"/><child link="head_link"/>
+    <origin xyz="-0.04228603343 -0.0277291852 0.01336615731" rpy="0 0 0"/>
+  </joint>
+  <joint name="head_link_to_laser_frame" type="fixed">
+    <parent link="head_link"/><child link="laser_frame"/>
+    <origin xyz="0.1357654919 0.01087988739 0.3792221981" rpy="0 0 3.141592654"/>
+  </joint>
+  <joint name="head_link_to_camera_link" type="fixed">
+    <parent link="head_link"/><child link="camera_link"/>
+    <origin xyz="0.166863383 0.0133687986 0.288398632" rpy="0 0 0"/>
+  </joint>
+</robot>

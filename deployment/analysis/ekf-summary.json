@@ -1,0 +1,52 @@
+{
+  "imu_bias_rad_s": 0.008153780433693867,
+  "gyro_variance_rad2_s2": 2.5e-05,
+  "rf2o_yaw_std_deg_provisional": 2,
+  "rf2o_only": {
+    "turn_deg": [
+      -90.8319363709242,
+      92.05756147785917,
+      86.15621171591646,
+      -88.74274953806018
+    ],
+    "nominal_turn_mae_deg": 1.9976341487016818,
+    "late_stationary_shift_deg": -1.5571713839877857,
+    "late_stationary_peak_to_peak_deg": 1.8897364220997088,
+    "end_relative_to_initial_pause_deg": -2.9180840991965287
+  },
+  "fused": {
+    "turn_deg": [
+      -90.88730269000474,
+      92.0830050616141,
+      86.41688867513933,
+      -88.82706970020865
+    ],
+    "nominal_turn_mae_deg": 1.9315873440677152,
+    "late_stationary_shift_deg": -1.504536122377727,
+    "late_stationary_peak_to_peak_deg": 1.8217678520916767,
+    "end_relative_to_initial_pause_deg": -2.719014775837692
+  },
+  "fused_with_imu_dropout": {
+    "turn_deg": [
+      -90.88730269000474,
+      92.0830050616141,
+      86.2546370468987,
+      -88.66667501008867
+    ],
+    "nominal_turn_mae_deg": 2.0122489236578716,
+    "late_stationary_shift_deg": -1.50267919508687,
+    "late_stationary_peak_to_peak_deg": 1.8195907041582229,
+    "end_relative_to_initial_pause_deg": -2.7190147866674916
+  },
+  "dropout_interval_s": [
+    65.0,
+    70.0
+  ],
+  "dropout_max_difference_from_full_fusion_deg": 2.04105280727636,
+  "dropout_peak_yaw_difference_from_rf2o_deg": 1.3979709283586743,
+  "fused_vs_rf2o_yaw_rms_deg": 0.4514935930549268,
+  "moving_rate_error_vs_gyro_rms_deg_s": {
+    "rf2o_derivative": 5.0350539883662755,
+    "fused": 0.31589433806986456
+  }
+}
