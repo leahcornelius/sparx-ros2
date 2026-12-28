@@ -79,7 +79,7 @@ def replay(scans, tf, destination):
         raw = destination / 'rf2o-odom.csv'
         with (destination / 'rf2o.log').open('w') as log:
             subprocess.run([str(build / 'sparx_rf2o_offline'), str(input_file), str(raw)],
-                           check=True, stdout=log, stderr=subprocess.STDOUT, timeout=40)
+                           check=True, stdout=log, stderr=subprocess.STDOUT, timeout=max(40, .03 * len(scans)))
     with raw.open() as stream:
         rows = [(int(row['stamp_ns']), float(row['yaw_rad'])) for row in csv.DictReader(stream)]
     if len(rows) != len(scans) - 1:
