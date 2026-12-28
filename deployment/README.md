@@ -42,7 +42,7 @@ A power loss or `kill -9` cannot be rolled back automatically. It leaves `/var/b
 
 When changing `run.sh`, `monitor.py` or `sparx_power.py`, append the new SHA256 to `RELEASES` in `install.py`. The tests fail until this is done.
 
-Pi 4 uses one 2bc5:0800 camera with the Gemini 330 series launch defaults plus depth enabled. Check ros2 launch orbbec_camera gemini_330_series.launch.py --show-args for your driver. To pin the SDK serial, add CAMERA_SERIAL=actual_serial to /etc/sparx/environment and restart sparx-camera. Get the SDK serial with ros2 run orbbec_camera list_devices_node while the camera service is stopped. Two matching cameras block startup. Verify both streams and USB speed. The ESP32 adapter serial 0001 is generic, so avoid a second identical adapter on the same host.
+Pi 4 uses one 2bc5:0800 camera with the Gemini 330 series launch defaults plus depth, accelerometer, gyro and synchronized IMU output enabled (`enable_depth`, `enable_accel`, `enable_gyro` and `enable_sync_output_accel_gyro`). Sensor fusion and mapping use `/camera/gyro_accel/sample`. Check ros2 launch orbbec_camera gemini_330_series.launch.py --show-args for your driver. To pin the SDK serial, add CAMERA_SERIAL=actual_serial to /etc/sparx/environment and restart sparx-camera. Get the SDK serial with ros2 run orbbec_camera list_devices_node while the camera service is stopped. Two matching cameras block startup. Verify both streams and USB speed. The ESP32 adapter serial 0001 is generic, so avoid a second identical adapter on the same host.
 
 ## Acceptance checks
 

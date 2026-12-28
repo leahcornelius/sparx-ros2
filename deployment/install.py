@@ -45,7 +45,8 @@ HOSTS = {
 RELEASES = {
     "run.sh": ("08bb7e507a2182c9c333fb05c47428b5efdb1e874aa8746df259bfd704596c95",),
     "monitor.py": ("d3126e2e92521f37f26d3d49213865039953099af32e4cc90ca5b86e119b500a",
-                   "bfd8bd6cff9c8eac113af4428adb73c92266fdb98964e6eef381ec21167c50ed"),
+                   "bfd8bd6cff9c8eac113af4428adb73c92266fdb98964e6eef381ec21167c50ed",
+                   "589f6aa6c42a6807471ef833b5768ca6a16c3a519efaf35b3aa5940420b1c6ae"),
     "sparx_power.py": ("475aa185fa11a09297b8c57271b54b267dc365550d99a8396000b24f4975f6fa",),
 }
 # Roles written into the unit files before the guard replaced the base service.

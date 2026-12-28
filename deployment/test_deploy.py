@@ -27,6 +27,14 @@ class Tests(unittest.TestCase):
             with patch("monitor.cameras", return_value=list(range(count))):
                 self.assertEqual(bool(monitor.problem("camera")), count != 1)
 
+    def test_camera(self):
+        # Sensor fusion and mapping need the IMU, so the service must keep it on.
+        with patch.dict("os.environ", {"CAMERA_SERIAL": "EXAMPLE"}):
+            args = monitor.command("camera")
+        for expected in ("enable_depth:=true", "enable_accel:=true", "enable_gyro:=true",
+                         "enable_sync_output_accel_gyro:=true", "serial_number:=EXAMPLE"):
+            self.assertIn(expected, args)
+
     def test_stale(self):
         self.assertFalse(monitor.stale(0, None, 59))
         self.assertTrue(monitor.stale(0, None, 61))
