@@ -1,16 +1,20 @@
 [Unit]
 Description=SparX exclusive motor guard
-After=network-online.target
+Conflicts=sparx-base.service
+After=network-online.target sparx-base.service
 Wants=network-online.target
 ConditionPathExists=/etc/sparx-guard/enable.json
 
 [Service]
 User=sparx-guard
 WorkingDirectory=/opt/sparx-guard
+# Only root can see every process that has the serial port open.
+ExecStartPre=+/usr/bin/python3 -I -B /opt/sparx-guard/pi_guard/port.py
 ExecStart=/usr/bin/python3 -m pi_guard.service
 StateDirectory=sparx-guard
 StateDirectoryMode=0700
 Restart=no
+TimeoutStopSec=10
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
