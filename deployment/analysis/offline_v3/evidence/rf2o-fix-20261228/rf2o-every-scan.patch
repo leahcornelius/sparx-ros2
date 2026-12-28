@@ -1,0 +1,125 @@
+diff --git a/include/rf2o_laser_odometry/CLaserOdometry2DNode.hpp b/include/rf2o_laser_odometry/CLaserOdometry2DNode.hpp
+index 8a1e170..73c9cc1 100644
+--- a/include/rf2o_laser_odometry/CLaserOdometry2DNode.hpp
++++ b/include/rf2o_laser_odometry/CLaserOdometry2DNode.hpp
+@@ -15,15 +15,12 @@ class CLaserOdometry2DNode : public rclcpp::Node
+ {
+ public:
+   CLaserOdometry2DNode();
+-  void process();
+   void publish();
+   bool setLaserPoseFromTf();
+-  bool scan_available();
+ 
+   // Params & vars
+   CLaserOdometry2D    rf2o_ref;
+-  bool                publish_tf, new_scan_available;
+-  double              freq;
++  bool                publish_tf;
+   std::string         laser_scan_topic;
+   std::string         odom_topic;
+   std::string         base_frame_id;
+diff --git a/src/CLaserOdometry2DNode.cpp b/src/CLaserOdometry2DNode.cpp
+index 2206777..86e5747 100644
+--- a/src/CLaserOdometry2DNode.cpp
++++ b/src/CLaserOdometry2DNode.cpp
+@@ -37,8 +37,8 @@ CLaserOdometry2DNode::CLaserOdometry2DNode(): Node("CLaserOdometry2DNode")
+   this->get_parameter("publish_tf", publish_tf);
+   this->declare_parameter<std::string>("init_pose_from_topic", "/base_pose_ground_truth");
+   this->get_parameter("init_pose_from_topic", init_pose_from_topic);
++  // No longer used. Every scan is processed as it arrives. Still accepted so existing launch files work.
+   this->declare_parameter<double>("freq", 10.0);
+-  this->get_parameter("freq", freq);
+ 
+   // Init Publishers and Subscribers
+   //---------------------------------
+@@ -46,7 +46,7 @@ CLaserOdometry2DNode::CLaserOdometry2DNode(): Node("CLaserOdometry2DNode")
+   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*buffer_);
+   odom_broadcaster = std::make_unique<tf2_ros::TransformBroadcaster>(this);
+   odom_pub  = this->create_publisher<nav_msgs::msg::Odometry>(odom_topic, 5);
+-  laser_sub = this->create_subscription<sensor_msgs::msg::LaserScan>(laser_scan_topic,rclcpp::QoS(rclcpp::KeepLast(1)).best_effort().durability_volatile(),
++  laser_sub = this->create_subscription<sensor_msgs::msg::LaserScan>(laser_scan_topic,rclcpp::QoS(rclcpp::KeepLast(50)).best_effort().durability_volatile(),
+       std::bind(&CLaserOdometry2DNode::LaserCallBack, this, std::placeholders::_1));
+   
+   // Initialize pose
+@@ -76,7 +76,8 @@ CLaserOdometry2DNode::CLaserOdometry2DNode(): Node("CLaserOdometry2DNode")
+ 
+ 
+ /**
+- * Keeps the last scan from the 2D lidar to be latter processed
++ * Estimates and publishes the odometry for every scan, in arrival order.
++ * The queue holds scans that arrive bunched together.
+  * On the first laser scan, the node is initialized.
+ */
+ void CLaserOdometry2DNode::LaserCallBack(const sensor_msgs::msg::LaserScan::SharedPtr new_scan)
+@@ -89,11 +90,8 @@ void CLaserOdometry2DNode::LaserCallBack(const sensor_msgs::msg::LaserScan::Shar
+     
+     if (rf2o_ref.first_laser_scan == false)
+     {
+-      // copy laser range data to rf2o internal variable
+-      for (unsigned int i = 0; i < rf2o_ref.width; i++)
+-        rf2o_ref.range_wf(i) = new_scan->ranges[i];
+-      // inform of new scan available
+-      new_scan_available = true;
++      rf2o_ref.odometryCalculation(last_scan);
++      publish();
+     }
+     else
+     {
+@@ -150,37 +148,6 @@ bool CLaserOdometry2DNode::setLaserPoseFromTf()
+ }
+ 
+ 
+-bool CLaserOdometry2DNode::scan_available()
+-{
+-  return new_scan_available;
+-}
+-
+-
+-/**
+- * Process the last scans to estimate the current odometry
+-*/
+-void CLaserOdometry2DNode::process()
+-{
+-  // Do only run when a new scan is ready 
+-  if( rf2o_ref.is_initialized() && scan_available() )
+-  {
+-    // Process odometry estimation
+-    rf2o_ref.odometryCalculation(last_scan);
+-
+-    // Publish odometry over ROS2 (tf/topic)
+-    publish();
+-
+-    // Do not run on the same data!
+-    new_scan_available = false;
+-  }
+-  else
+-  {
+-    // This is a warning. We depend on laser scans, so no meaning running faster than scan freq.
+-    RCLCPP_WARN(get_logger(), "Waiting for laser_scans....");
+-  }
+-}
+-
+-
+ /**
+  * This function is used to initialize the robot pose before estimating its odometry.
+  * By default the odometry will start from pose_0, but when comparing different methods
+@@ -254,15 +221,7 @@ int main(int argc, char** argv)
+   rclcpp::init(argc, argv);
+   auto myLaserOdomNode = std::make_shared<rf2o::CLaserOdometry2DNode>();
+ 
+-  // set desired loop rate
+-  rclcpp::Rate rate(myLaserOdomNode->freq);
+-
+-  // Loop
+-  while (rclcpp::ok()){ 
+-      rclcpp::spin_some(myLaserOdomNode);
+-      myLaserOdomNode->process();
+-      rate.sleep();
+-  }
+-
++  rclcpp::spin(myLaserOdomNode);
++  rclcpp::shutdown();
+   return 0;
+ }
+\ No newline at end of file
