@@ -27,7 +27,11 @@ For the observed CP2102 (`10c4:ea60`, serial `0001`, interface `00`), review the
 5. Start the guard under isolation without enabling it on boot. Check service logs for verified boot and `READY`, acknowledged disarm and setup, and neutral feedback. Reject unexplained timeouts and missing boot banners. Confirm unique serial ownership, manual arming, persistent stop latch, deadman, watchdog, physical E-stop and TCP rejection without an approved client identity. The old `/sparx/base/status` is expected to disappear. Use the guard's status and diagnostics to evaluate the candidate.
 6. Leave motor power isolated after commissioning. A separate supervised bench phase requires explicit approval and the slipping track must be resolved before floor runs. Leave legacy `/cmd_vel`, Nav2 and automated release activation outside this commissioning change.
 
-The owner has since reported isolated watchdog neutral feedback at 407 ms, a working physical E-stop and corrected throttle direction on a supervised bench. The guard service shutdown timeout is still unresolved. Before declaring this release installed, investigate the timeout separately and repeat a stop/restart with Studio attached under isolation; capture the unit journal, elapsed stop time, serial owner and latch state. Do not shorten the timeout or force a restart without verifying disarm.
+The owner has since reported isolated watchdog neutral feedback at 407 ms, a working physical E-stop and corrected throttle direction on a supervised bench.
+
+The 90-second shutdown fault seen during commissioning was fixed in code on 20 December 2026. The old service waited for every client to disconnect before it disarmed, so an open Studio could hold it until systemd killed it. That is a strong match for the hang, but the hang itself was never traced on the robot. Commit `0393a21` disarms first and refuses late commands, and `d387076` allows up to three disarm attempts. Five supervised stop and start cycles were reported to pass after those fixes, but the logs were not kept.
+
+The guard has changed since then, so the current version still needs its own five-stop test with Studio connected. Run it with `guard_release.py test`, following [the robot checks](ROBOT_CHECKS.md). Do not force a restart without verifying disarm. Use the same script to update an installed guard or to return to a known good version. The steps above are for a first installation.
 
 ## Restore
 

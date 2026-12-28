@@ -81,10 +81,11 @@ Relaunch using the usual live launcher with the existing guard configuration. Re
 
 ## Rollback
 
-On the affected Pi, substitute the printed backup directory. The unused helper can stay in place.
+On the affected Pi, substitute the printed backup directory. This also removes the power module, because `update_power.py` refuses to run while it is present.
 
 ```bash
 sudo cp -a /var/backups/sparx-power.REPLACE/monitor.py /opt/sparx/monitor.py &&
+  sudo rm -f /opt/sparx/sparx_power.py &&
   sudo systemctl restart sparx-health
 ```
 

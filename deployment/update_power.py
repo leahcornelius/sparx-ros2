@@ -51,14 +51,16 @@ def main():
             ["sudo", "mktemp", "-d", "/var/backups/sparx-power.XXXXXXXX"], text=True).strip()
         sudo("cp", "-a", MONITOR, backup)
         print("Backup:", backup, flush=True)
-        sudo("install", "-m", "0644", module, MODULE)
         try:
+            sudo("install", "-m", "0644", module, MODULE)
             sudo("install", "-m", "0644", new, MONITOR)
             sudo("systemctl", "restart", "sparx-health.service")
             subprocess.run(["sleep", "6"], check=True)
             subprocess.run(["systemctl", "is-active", "sparx-health.service"], check=True)
-        except subprocess.CalledProcessError:
+        except BaseException:
+            # Restore the monitor first, because the new one needs the module.
             sudo("cp", "-a", Path(backup) / MONITOR.name, MONITOR)
+            sudo("rm", "-f", MODULE)
             sudo("systemctl", "restart", "sparx-health.service")
             raise
 

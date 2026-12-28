@@ -8,20 +8,45 @@ import time
 from pi_guard.transport import context
 
 
-def watch(duration):
+def connect(folder, host, port=9443):
+    sock = socket.create_connection((host, port), timeout=3)
+    try:
+        tls = context(folder).wrap_socket(sock, server_hostname=host)
+    except BaseException:
+        sock.close()
+        raise
+    tls.settimeout(.5)
+    return tls
+
+
+def pi3():
     folder = Path.home() / ".config/sparx-guard"
     host = (folder / "host").read_text().strip()
-    if host != "192.168.0.178" or not 1 <= duration <= 86400:
-        raise ValueError("Check Pi 3 destination and duration (1..86400 seconds)")
-    with socket.create_connection((host, 9443), timeout=3) as sock, \
-            context(folder).wrap_socket(sock, server_hostname=host) as tls, \
-            tls.makefile("rb") as stream:
-        tls.settimeout(.5)
+    if host != "192.168.0.178":
+        raise ValueError("Check Pi 3 destination")
+    return folder, host
+
+
+def frames(tls):
+    """Yield each guard state, then answer it with a watch that asks for nothing."""
+    with tls.makefile("rb") as stream:
+        while True:
+            state = json.loads(stream.readline(2048))
+            yield state
+            reply = dict(action="watch", seq=state["seq"], nonce=state["nonce"])
+            tls.sendall(json.dumps(reply).encode() + b"\n")
+
+
+def watch(duration):
+    if not 1 <= duration <= 86400:
+        raise ValueError("Duration must be 1..86400 seconds")
+    count = worst = 0
+    with connect(*pi3()) as tls:
         start = report = time.monotonic()
-        count = worst = 0
+        states = frames(tls)
         while True:
             try:
-                state = json.loads(stream.readline(2048))
+                state = next(states)
             except (ValueError, OSError) as exc:
                 raise SystemExit(f"Watch interrupted after {count} frames: {exc}") from exc
             now = time.monotonic()
@@ -42,8 +67,6 @@ def watch(duration):
                 report = now + 60
             if finished:
                 return
-            reply = dict(action="watch", seq=state["seq"], nonce=state["nonce"])
-            tls.sendall(json.dumps(reply).encode() + b"\n")
 
 
 if __name__ == "__main__":
