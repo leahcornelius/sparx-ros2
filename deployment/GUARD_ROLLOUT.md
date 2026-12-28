@@ -1,6 +1,6 @@
 # Pi 3 motor guard staging and rollback
 
-Use this with the supervised rollout checklist in the separate Studio project. Pi 3 owns the motor serial link, and Pi 4 keeps the existing lidar and camera services. The legacy deployment installer targets the original workspaces and must stay out of this migration.
+Use this with the supervised rollout checklist in the separate Studio project. Pi 3 owns the motor serial link, and Pi 4 keeps the existing lidar and camera services. The support-service installer (`install.py`) is not part of this migration. Copies without `--dry-run` replace the legacy mask and must never run on the Pi 3.
 
 ## Read-only preflight
 
