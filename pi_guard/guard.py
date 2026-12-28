@@ -13,9 +13,44 @@ from pathlib import Path
 FRESH = 0.150
 LEASE = 0.210
 TICK = 0.020
+RAMP_GAP = 0.100  # A late message earns no more ramp than this many seconds.
+VOLTAGE_POLL = 0.250
 ZERO = (0, 0)
 DISARM_UNKNOWN = "Disarm unconfirmed · check ESP link"
+ESP_RESTARTED = "ESP32 restarted · restart the guard"
+VOLTAGE_LOW = "Pi voltage low · arming blocked"
 CONFIRM = "ALLOW VERIFIED BOOT"
+
+
+class EspRestarted(OSError):
+    pass
+
+
+@dataclass(frozen=True)
+class Limits:
+    """Operator limits. Percentages are of the full ESP32 command range.
+
+    The kernel refreshes the Pi's alarm every 2 s and reports any dip since the last
+    refresh. One short dip therefore shows as an alarm of up to 4 s, so the default
+    stop time of 5 s needs low voltage in three refreshes in a row.
+    """
+
+    max_throttle_percent: float = 100
+    throttle_rise_percent_per_s: float = 200
+    steering_rise_percent_per_s: float = 300
+    undervoltage_stop_s: float = 5
+
+    def __post_init__(self):
+        bounds = dict(
+            max_throttle_percent=(1, 100),
+            throttle_rise_percent_per_s=(10, 5000),
+            steering_rise_percent_per_s=(10, 5000),
+            undervoltage_stop_s=(0.5, 60),
+        )
+        for k, v in vars(self).items():
+            low, high = bounds[k]
+            if type(v) not in (int, float) or not low <= v <= high:
+                raise ValueError(f"Invalid limit: {k} must be {low} to {high}")
 
 
 @dataclass(frozen=True)
@@ -106,12 +141,23 @@ class Guard:
         cfg=Calibration(),
         *,
         simulation=False,
+        limits=Limits(),
+        voltage=None,
     ):
         self.cfg, self.peer, self.clock, self.path = cfg, peer, clock, path
-        self.owner = None
+        self.limits = limits
+        self.voltage = voltage  # Returns True for low, False for normal, None if unknown.
+        self.voltage_due = -math.inf
+        self.voltage_known = False
+        self.low_since = None
+        self.owner = self.last_owner = None
         self.until = 0
         self.held = self.neutral = self.armed = False
         self.output = ZERO
+        self.driven_at = -math.inf
+        self.ramping = False
+        self.esp_restarted = False
+        self.restart_signs = 0
         self.feedback = None
         self.at = -math.inf
         self.reason = "Manual arming required"
@@ -156,6 +202,7 @@ class Guard:
         try:
             self._exchange(start, command, args, expected, shutdown)
         except (OSError, ValueError) as exc:
+            self.esp_restarted |= isinstance(exc, EspRestarted)
             self.record(start, command, args, str(exc))
             raise
         if getattr(self.peer, "skipped", 0) or self.events:
@@ -198,11 +245,10 @@ class Guard:
             ack, status = self.peer.exchange(line)
         if line and ack != f"OK {self.seq}":
             raise OSError("Missing ESP acknowledgement")
+        self.check_restart(status)
         fb = parse_status(status, self.cfg)
         if self.clock() - start > (0.16 if shutdown else 0.05):
             raise OSError("Stale response")
-        if self.last_ms is not None and fb["ms"] < self.last_ms:
-            raise OSError("ESP clock moved backwards")
         if fb["ms"] == self.last_ms and start - self.last_status > 0.025:
             raise OSError("Frozen STATUS clock")
         self.last_status = start
@@ -213,9 +259,30 @@ class Guard:
             raise OSError("Failsafe or expired motor command")
         self.feedback, self.at = fb, start
 
+    def check_restart(self, status):
+        """A restarted ESP32 is neutral but has lost its settings, so never trust it again."""
+        fields = status.split()
+        if self.last_ms is not None and len(fields) == 15 and fields[0] == "STATUS":
+            backwards = int(fields[1]) < self.last_ms
+            if backwards or fields[9:12] != [
+                "300", str(self.cfg.esp_max_throttle_us), str(self.cfg.esp_max_steer_us)
+            ]:
+                # One damaged line can look like this, so wait for a second.
+                self.restart_signs += 1
+                if self.restart_signs > 1:
+                    raise EspRestarted("ESP clock or settings were reset")
+                if backwards:
+                    raise OSError("ESP clock moved backwards")
+            else:
+                self.restart_signs = 0
+        if self.esp_restarted:
+            raise EspRestarted("ESP32 restarted earlier")
+
     def revoke(self, reason):
+        if self.owner:
+            self.last_owner = self.owner
         self.owner = None
-        self.held = self.armed = self.neutral = False
+        self.held = self.armed = self.neutral = self.ramping = False
         self.output = ZERO
         self.reason = reason
         self.feedback = None
@@ -241,12 +308,16 @@ class Guard:
                 print(f"Shutdown {attempt}/3 {cmd} {self.seq} {arg}: {result} ({elapsed:.1f} ms)",
                       file=sys.stderr, flush=True)
             self.report()
-            if self.failed_storage:
-                print("Shutdown: interlock storage fault", file=sys.stderr, flush=True)
-                return False
-            if complete and self.info(None)["confirmed"]:
-                return True
-        return False
+            if complete and self.disarmed():
+                break
+        if self.failed_storage:
+            print("Shutdown: interlock storage fault", file=sys.stderr, flush=True)
+            return False
+        return complete and self.disarmed()
+
+    def disarmed(self):
+        fb = self.feedback if self.clock() - self.at < LEASE else None
+        return bool(fb and not fb["armed"] and fb["output"] == ZERO)
 
     def halt(self, reason):
         self.revoke(reason)
@@ -258,14 +329,36 @@ class Guard:
             self.exchange("ARM", "0", (False, ZERO))
         except (OSError, ValueError):
             self.feedback = None
-            self.reason = DISARM_UNKNOWN
+            self.reason = ESP_RESTARTED if self.esp_restarted else DISARM_UNKNOWN
             self.at = self.clock()
         self.report()
 
+    def check_voltage(self, now):
+        if self.voltage is None or now < self.voltage_due:
+            return
+        self.voltage_due = now + VOLTAGE_POLL
+        low = self.voltage()
+        self.voltage_known = low is not None
+        # If the reading is lost during an alarm, assume that the alarm continues.
+        if low is False:
+            self.low_since = None
+        elif low and self.low_since is None:
+            self.low_since = now
+
     def tick(self):
         now = self.clock()
+        self.check_voltage(now)
         if (self.owner or self.armed) and now >= self.until:
             self.halt("Lease expired · select and claim again")
+        elif (
+            self.armed
+            and self.low_since is not None
+            and now - self.low_since >= self.limits.undervoltage_stop_s
+        ):
+            self.halt(
+                f"Stopped · Pi voltage low for {self.limits.undervoltage_stop_s:g} s"
+                " · check the supply"
+            )
         elif now - self.at >= 0.10:
             # STATUS carries no sequence. After failed disarm require a new
             # sequenced neutral disarm before trusting untagged polls again.
@@ -298,6 +391,7 @@ class Guard:
             and not self.armed
             and self.output == ZERO
             and self.clock() - self.at < FRESH
+            and self.low_since is None
         ):
             self.exchange("ARM", "1", (True, ZERO))
             self.armed = True
@@ -307,9 +401,7 @@ class Guard:
     def info(self, client):
         age = self.clock() - self.at
         fb = self.feedback if age < LEASE else None
-        confirmed = bool(
-            not self.failed_storage and fb and not fb["armed"] and fb["output"] == ZERO
-        )
+        confirmed = not self.failed_storage and self.disarmed()
         reason = self.reason
         if reason == DISARM_UNKNOWN and confirmed:
             reason = "ESP feedback restored · disarmed and neutral"
@@ -328,7 +420,35 @@ class Guard:
             confirmed=confirmed,
             manual=self.policy["require_arming_after_boot"],
             reason=reason,
+            ramping=self.ramping,
+            maxThrottle=self.limits.max_throttle_percent,
+            voltage=(
+                "low"
+                if self.low_since is not None
+                else "normal"
+                if self.voltage_known
+                else "unknown"
+            ),
+            espRestarted=self.esp_restarted,
         )
+
+    def limit(self, target):
+        """Cap throttle and ramp each axis away from zero. Never slow a move towards zero."""
+        elapsed = max(0, min(RAMP_GAP, self.clock() - self.driven_at))
+        cap = round(self.cfg.max_throttle_cmd * self.limits.max_throttle_percent / 100)
+        target = (max(-cap, min(cap, target[0])), target[1])
+
+        def ramp(value, current, rise):
+            if value * current < 0:
+                return 0  # Reversing passes through zero, then ramps up again.
+            step = round(rise * 10 * elapsed)
+            return max(-abs(current) - step, min(abs(current) + step, value))
+
+        output = (
+            ramp(target[0], self.output[0], self.limits.throttle_rise_percent_per_s),
+            ramp(target[1], self.output[1], self.limits.steering_rise_percent_per_s),
+        )
+        return output, output != target
 
     def handle(self, client, msg):
         self.tick()
@@ -371,6 +491,8 @@ class Guard:
             return
         if self.policy["stop"]:
             raise ValueError("Software stop latched")
+        if self.esp_restarted:
+            raise ValueError(ESP_RESTARTED)
         if not self.feedback:
             raise ValueError("No verified feedback")
         if action == "policy" and not self.owner and not self.armed:
@@ -388,13 +510,17 @@ class Guard:
             return
         if action == "claim" and not self.owner and not self.armed:
             self.owner = client
+            self.last_owner = None
             self.neutral = False
             self.until = self.clock() + LEASE
             self.reason = "Centre sticks and release hold"
             return
         if self.owner != client:
+            if self.owner:
+                raise ValueError("Another operator owns control")
+            # Tell the operator who just lost control why, not only that it is gone.
             raise ValueError(
-                "Another operator owns control" if self.owner else "Claim control first"
+                self.reason if client == self.last_owner else "Claim control first"
             )
         if action not in ("input", "arm"):
             raise ValueError("Release before changing settings")
@@ -416,16 +542,21 @@ class Guard:
         ):
             self.halt("Rejected arm · claim at neutral")
             raise ValueError("Release hold and centre sticks to arm")
+        if action == "arm" and self.low_since is not None:
+            raise ValueError(VOLTAGE_LOW)
         try:
             if action == "arm":
                 self.exchange("ARM", "1", (True, ZERO))
                 self.armed = True
+                self.driven_at = self.clock()
                 self.neutral = False
                 self.reason = "Centre sticks and release hold"
                 return
             if not self.armed:
                 self.reason = (
-                    "Ready to arm"
+                    VOLTAGE_LOW
+                    if self.low_since is not None
+                    else "Ready to arm"
                     if self.neutral and not hold
                     else "Release hold and centre sticks"
                 )
@@ -435,9 +566,12 @@ class Guard:
             if hold and self.neutral:
                 self.held = True
                 self.neutral = False
-            output = self.cfg.convert(x, z) if hold and self.held else ZERO
+            now = self.clock()
+            output, ramping = ZERO, False
+            if hold and self.held:
+                output, ramping = self.limit(self.cfg.convert(x, z))
             self.exchange("DRV", f"{output[0]} {output[1]}", (True, output))
-            self.output = output
+            self.output, self.ramping, self.driven_at = output, ramping, now
             self.reason = (
                 "Hold active"
                 if self.held

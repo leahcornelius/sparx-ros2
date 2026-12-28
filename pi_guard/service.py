@@ -16,10 +16,10 @@ from pathlib import Path
 
 import yaml
 
-from .guard import ZERO, Calibration, Guard, parse_status
+from .guard import ZERO, Calibration, EspRestarted, Guard, Limits, parse_status
+from .port import DEVICE, require_free
 from .transport import serve, watchdog
 
-DEVICE = "/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0"
 LEGACY_UNIT = Path("/etc/systemd/system/sparx-base.service")
 
 
@@ -50,6 +50,40 @@ def migrate(path):
     ):
         raise ValueError("Unverified base configuration")
     return Calibration(**{k.name: params[k.name] for k in fields(Calibration)})
+
+
+def load_limits(path):
+    """Every key is optional, and so is the file. A mistake must not pass unnoticed."""
+    if not path.exists():
+        return Limits()
+    values = json.loads(path.read_text())
+    known = {f.name for f in fields(Limits)}
+    if type(values) is not dict or not values.keys() <= known:
+        raise ValueError(f"{path.name} accepts only " + ", ".join(sorted(known)))
+    return Limits(**values)
+
+
+class PiVoltage:
+    """The kernel's undervoltage alarm. True is low, False is normal, None is unknown.
+
+    Reads a value the kernel has already cached, so it never waits for the firmware.
+    """
+
+    def __init__(self, root=Path("/sys/class/hwmon")):
+        self.root = root
+        self.alarm = None
+
+    def __call__(self):
+        try:
+            if self.alarm is None:
+                for device in self.root.glob("hwmon*"):
+                    if (device / "name").read_text().strip() == "rpi_volt":
+                        self.alarm = device / "in0_lcrit_alarm"
+            if self.alarm is not None:
+                return {"0": False, "1": True}.get(self.alarm.read_text().strip())
+        except OSError:
+            self.alarm = None
+        return None
 
 
 class SerialPeer:
@@ -135,6 +169,8 @@ class SerialPeer:
             self.trace.append(line[:100])
             if not line or line.startswith("TEL "):
                 continue
+            if line.startswith("BOOT ") or line == "READY":
+                raise EspRestarted("ESP32 restarted")
             if line.startswith("ERR "):
                 raise OSError("ESP rejected command")
             if target and ack is None and line == target:
@@ -160,6 +196,9 @@ async def main():
         raise ValueError("Supervised commissioning required")
     require_legacy_mask()
     cfg = migrate(folder / "base.yaml")
+    limits = load_limits(folder / "limits.json")
+    voltage = PiVoltage()
+    print(f"{limits}. Pi voltage low: {voltage()}.", file=sys.stderr, flush=True)
     device = os.stat(DEVICE)
     if not stat.S_ISCHR(device.st_mode) or device.st_uid != os.getuid() or (
         stat.S_IMODE(device.st_mode) != 0o600
@@ -173,6 +212,9 @@ async def main():
     port.rts = False
     with port:
         fcntl.ioctl(port.fileno(), termios.TIOCEXCL)
+        # The unit's root check sees every process. This one also closes the gap
+        # between that check and the lock for programs run by this account.
+        require_free(os.fstat(port.fileno()).st_rdev)
         print("Resetting ESP32 via RTS.", file=sys.stderr, flush=True)
         await asyncio.sleep(1)
         port.reset_input_buffer()
@@ -182,7 +224,13 @@ async def main():
         finally:
             port.rts = False
         peer = SerialPeer(port, cfg)
-        guard = Guard(peer, Path("/var/lib/sparx-guard/interlock.json"), cfg=cfg)
+        guard = Guard(
+            peer,
+            Path("/var/lib/sparx-guard/interlock.json"),
+            cfg=cfg,
+            limits=limits,
+            voltage=voltage,
+        )
         loop = asyncio.get_running_loop()
         finished = asyncio.Event()
         loop.add_signal_handler(signal.SIGTERM, finished.set)
@@ -209,13 +257,16 @@ async def run_guard(guard, folder, host, port, finished):
         if server is not None:
             server.close()
         confirmed = guard.shutdown()
+        problem = ("disarmed, but the software stop could not be saved"
+                   if guard.failed_storage and guard.disarmed()
+                   else "disarm unconfirmed")
         print("Shutdown: disarmed and neutral" if confirmed else
-              "Shutdown: disarm unconfirmed", file=sys.stderr, flush=True)
+              "Shutdown: " + problem, file=sys.stderr, flush=True)
         await asyncio.gather(task, return_exceptions=True)
         if server is not None:
             await asyncio.wait_for(server.wait_closed(), timeout=4)
         if not confirmed:
-            raise RuntimeError("Shutdown disarm unconfirmed")
+            raise RuntimeError("Shutdown " + problem)
 
 
 if __name__ == "__main__":

@@ -183,8 +183,11 @@ class Sync(unittest.TestCase):
         for action in ("claim", "input", "arm", "input"):
             self.g.handle("test", dict(action=action, hold=False, x=0, z=0))
         with patch.object(self.g, "exchange") as exchange:
-            self.g.handle("test", dict(action="input", hold=True, x=.5, z=.9))
-            exchange.assert_called_once_with("DRV", "1000 600", (True, (1000, 600)))
+            for _ in range(20):
+                self.w.now += .05
+                self.g.at = self.w.now  # The patched exchange cannot refresh feedback.
+                self.g.handle("test", dict(action="input", hold=True, x=.5, z=.9))
+            exchange.assert_called_with("DRV", "1000 600", (True, (1000, 600)))
             exchange.reset_mock()
             self.g.handle("test", dict(action="input", hold=False, x=.5, z=.9))
             exchange.assert_called_once_with("DRV", "0 0", (True, (0, 0)))
@@ -201,7 +204,8 @@ class Sync(unittest.TestCase):
         owner = Channel(self.g)
         for action in ("claim", "input", "arm", "input"):
             self.reply(owner, action)
-        self.reply(owner, "input", x=.5, hold=True)
+        for _ in range(20):
+            self.reply(owner, "input", delay=.03, x=.5, hold=True)
         self.assertEqual(self.g.output, (1000, 0))
         return owner
 

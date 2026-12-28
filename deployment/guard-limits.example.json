@@ -1,0 +1,6 @@
+{
+  "max_throttle_percent": 100,
+  "throttle_rise_percent_per_s": 200,
+  "steering_rise_percent_per_s": 300,
+  "undervoltage_stop_s": 5
+}
