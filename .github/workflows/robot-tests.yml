@@ -27,3 +27,6 @@ jobs:
           sudo apt-get install -y python3-serial python3-yaml
       - name: Run the robot tests
         run: /usr/bin/python3 -B -m unittest discover -s deployment -p 'test_*.py' -v
+      - name: Run the firmware tests
+        if: ${{ hashFiles('firmware/esp32-motor/host_tests/test_*.py') != '' }}
+        run: /usr/bin/python3 -B -m unittest discover -s firmware/esp32-motor/host_tests -v

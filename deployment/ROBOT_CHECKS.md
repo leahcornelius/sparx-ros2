@@ -107,6 +107,16 @@ sudo python3 -I ~/guard-release-$C/guard_release.py rollback 3af9f35
 
 If the old guard fails check 3 and the new one is the fix, `guard install --replace-unverified` allows it. The replaced files are copied, but there is then no known good version to return to.
 
+### Flash the new ESP32 firmware
+
+Only after the new guard has passed 1 to 3, so that one thing changes at a time. This applies once the release includes firmware build 1.1. Follow "Flash and roll back" and then "Bench checks after flashing" in [the firmware README](../firmware/esp32-motor/README.md), with motor power still isolated.
+
+- Save and verify the copy of the old firmware first. It is the only way back.
+- The start line `INFO build=1.1` shows that the new firmware is on the board. The old firmware prints no `INFO` line.
+- Run that release's `deployment/check_esp_watchdog.py` only after flashing. It fails on the old firmware by design.
+
+**Expect** every bench check there to pass. Then repeat check 3. If you roll the firmware back, repeat check 3 again.
+
 ### 4. Serial unplug (audit 5)
 
 Start `watch_drive`. In Studio reset the stop, claim, arm and hold a low throttle. Press Enter in the log as you unplug the ESP32's USB cable. Release the controls, wait 10 s and plug it back in.
