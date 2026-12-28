@@ -13,16 +13,22 @@ from unittest.mock import patch
 
 import install
 
-SUDO = r"""#!/bin/bash
+# Every changing command runs through this so that a test can make it fail.
+STEP = r"""#!/bin/bash
 echo "$*" >> "$FAKE/log"
-[ "$1" = -v ] && exit 0
 if [ -s "$FAKE/fail" ] && [[ "$*" =~ $(cat "$FAKE/fail") ]]; then
     [ -e "$FAKE/fail-always" ] || : > "$FAKE/fail"
-    [ -e "$FAKE/hangup" ] && kill -HUP "$PPID" && exec "$@"
+    [ -e "$FAKE/kill" ] && "$@" && kill -"$(cat "$FAKE/kill")" "$PPID" && exit
     echo "simulated failure: $*" >&2
     exit 1
 fi
 exec "$@"
+"""
+
+# A closed terminal: sudo cannot ask for a password.
+SUDO = """#!/bin/bash
+echo "sudo: a password is required" >&2
+exit 1
 """
 
 # Models the parts of systemd that matter here: masks are links to /dev/null.
@@ -52,7 +58,7 @@ for name in names:
     elif verb in ("enable", "disable"):
         unit(name)["enabled"] = verb == "enable"
     elif verb == "show":
-        item = unit(name)
+        item = state.get(name, {"pid": 0, "enabled": False})
         exists = masked(name) or (folder / name).exists()
         if name in state["crashing"] and item["pid"]:
             state["next"] += 1
@@ -67,6 +73,11 @@ for name in names:
 """ % sys.executable
 
 
+class TestInstaller(install.Installer):
+    def run(self, *args):
+        super().run("step", *args)
+
+
 class InstallTests(unittest.TestCase):
     hostname = "sparxpi"
 
@@ -78,7 +89,8 @@ class InstallTests(unittest.TestCase):
         self.system = self.root / "etc/systemd/system"
         self.system.mkdir(parents=True)
         (self.fake / "bin").mkdir()
-        for name, text in (("sudo", SUDO), ("systemctl", SYSTEMCTL)):
+        for name, text in (("step", STEP), ("sudo", SUDO),
+                           ("systemctl", SYSTEMCTL)):
             path = self.fake / "bin" / name
             path.write_text(text)
             path.chmod(0o755)
@@ -118,7 +130,7 @@ class InstallTests(unittest.TestCase):
     def state(self, name):
         return json.loads((self.fake / "units").read_text()).get(name + ".service")
 
-    def fail(self, pattern, always=False):
+    def fail_step(self, pattern, always=False):
         (self.fake / "fail").write_text(pattern)
         if always:
             (self.fake / "fail-always").touch()
@@ -138,7 +150,7 @@ class InstallTests(unittest.TestCase):
         return files
 
     def installer(self, replace=()):
-        return install.Installer(self.hostname, self.root, replace)
+        return TestInstaller(self.hostname, self.root, replace)
 
     def apply(self, installer=None):
         installer = installer or self.installer()
@@ -246,12 +258,12 @@ class Pi3(InstallTests):
         self.units(**{"sparx-guard": (100, True), "sparx-description": (101, True),
                       "sparx-health": (0, False)})
         before = self.snapshot()
-        for step in ("mktemp", "cp -a --parents", "cmp",
+        for step in ("cp -a --parents", "cmp",
                      "install .*opt/sparx/sparx_power", "install .*description",
                      "install .*health", "daemon-reload", "systemctl enable",
                      "systemctl restart"):
             with self.subTest(step):
-                self.fail(step)
+                self.fail_step(step)
                 self.failed("Previous files and service states are in place")
                 self.assertEqual((self.fake / "fail").read_text(), "")
                 self.assertEqual(self.snapshot(), before)
@@ -259,29 +271,133 @@ class Pi3(InstallTests):
                 self.assertGreater(self.state("sparx-description")["pid"], 0)
                 self.assert_boundary()
 
-    def test_crashing_service_rolls_back(self):
-        before = self.snapshot()
-        self.units(crashing=["sparx-health.service"],
-                   **{"sparx-guard": (100, True), "sparx-description": (101, True),
-                      "sparx-health": (102, True)})
-        self.failed("Previous files")
-        self.assertEqual(self.snapshot(), before)
-        self.assert_boundary()
-
     def test_incomplete_rollback_is_reported(self):
-        self.fail("systemctl daemon-reload", always=True)
+        self.fail_step("systemctl daemon-reload", always=True)
         self.failed("(?s)ROLLBACK INCOMPLETE.*sudo systemctl daemon-reload")
         self.assertIn("base description", (self.system / "sparx-health.service").read_text())
 
-    def test_lost_ssh_session_rolls_back(self):
+    def test_lost_ssh_session_rolls_back_without_sudo_or_terminal(self):
         before = self.snapshot()
         handler = signal.getsignal(signal.SIGHUP)
-        (self.fake / "hangup").touch()
-        self.fail("systemctl enable")
-        self.failed("Previous files")
+        (self.fake / "kill").write_text("HUP")
+        self.fail_step("systemctl enable")
+        installer = self.installer()
+        self.assertEqual(installer.plan(), [])
+        with patch("builtins.print", side_effect=OSError("terminal closed")):
+            with self.assertRaisesRegex(install.InstallError, "Previous files"):
+                installer.apply()
         self.assertEqual(self.snapshot(), before)
         self.assertFalse([line for line in self.log() if "restart" in line])
         self.assertEqual(signal.getsignal(signal.SIGHUP), handler)
+        log = (installer.backup / "install.log").read_text()
+        self.assertIn("Interrupted by SIGHUP", log)
+        self.assertIn("Previous files and service states are in place", log)
+
+    def killed(self, step):
+        """Run a whole install in a child that is killed after one step."""
+        (self.fake / "kill").write_text("KILL")
+        self.fail_step(step)
+        pid = os.fork()
+        if not pid:
+            try:
+                self.apply()
+            finally:
+                os._exit(0)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGKILL)
+
+    def test_killed_install_is_finished_by_the_next_run(self):
+        # All files are new and the services are running, but on the old code.
+        self.killed("systemctl daemon-reload")
+        self.assertEqual(self.state("sparx-health")["pid"], 102)
+        installer = self.installer()
+        self.assertEqual(installer.plan(), [])
+        self.assertEqual(installer.changes, [])
+        self.assertFalse(installer.current())
+        backup = Path(installer.interrupted)
+        self.assertIn(str(backup), installer.describe())
+        saved = backup / str(self.system / "sparx-health.service").lstrip("/")
+        self.assertIn("base description", saved.read_text())
+        # A failed second run must not hide the first one.
+        (self.fake / "kill").unlink()
+        self.fail_step("systemctl restart")
+        self.failed("Previous files")
+        self.assertEqual(installer.pending.read_text().strip(), str(backup))
+        self.apply()
+        self.assertGreater(self.state("sparx-health")["pid"], 1000)
+        installer = self.installer()
+        installer.plan()
+        self.assertTrue(installer.current())
+
+    def test_rollback_restarts_only_what_was_running(self):
+        self.units(**{"sparx-guard": (100, True), "sparx-description": (0, True),
+                      "sparx-health": (102, False)})
+        self.fail_step("systemctl restart sparx-description")
+        self.failed("Previous files")
+        self.assertEqual(self.state("sparx-description"), {"pid": 0, "enabled": True})
+        health = self.state("sparx-health")
+        self.assertGreater(health["pid"], 1000)
+        self.assertFalse(health["enabled"])
+        # The restart has to come after the old files are loaded again.
+        log = self.log()
+        self.assertEqual(log[-2:], ["systemctl daemon-reload",
+                                    "systemctl restart sparx-health.service"])
+
+    def test_rollback_stops_services_that_were_stopped(self):
+        self.units(crashing=["sparx-description.service"],
+                   **{"sparx-guard": (100, True), "sparx-description": (0, False),
+                      "sparx-health": (102, True)})
+        self.failed("Previous files")
+        self.assertEqual(self.state("sparx-description"), {"pid": 0, "enabled": False})
+        self.assertGreater(self.state("sparx-health")["pid"], 1000)
+
+    def test_rollback_reports_services_that_do_not_recover(self):
+        self.units(crashing=["sparx-health.service"],
+                   **{"sparx-guard": (100, True), "sparx-description": (101, True),
+                      "sparx-health": (102, True)})
+        before = self.snapshot()
+        self.failed("(?s)ROLLBACK INCOMPLETE.*sparx-health.service did not stay running")
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(self.installer().pending.exists())
+        self.assert_boundary()
+
+    def test_rollback_reports_wrong_enablement(self):
+        self.units(**{"sparx-guard": (100, True), "sparx-description": (101, True),
+                      "sparx-health": (102, False)})
+        original = TestInstaller.run
+
+        def run(installer, *args):
+            if args[:2] != ("systemctl", "disable"):
+                original(installer, *args)
+        self.fail_step("systemctl restart")
+        with patch.object(TestInstaller, "run", run):
+            self.failed("(?s)ROLLBACK INCOMPLETE.*sparx-health.service is enabled, was disabled")
+
+    def test_install_requires_services_to_be_enabled(self):
+        self.units(**{"sparx-guard": (100, True), "sparx-description": (101, True),
+                      "sparx-health": (102, False)})
+        original = TestInstaller.run
+
+        def run(installer, *args):
+            if args[:2] != ("systemctl", "enable"):
+                original(installer, *args)
+        with patch.object(TestInstaller, "run", run):
+            self.failed("Previous files")
+        self.assertIn("base description", (self.system / "sparx-health.service").read_text())
+
+    def test_guard_change_during_install_rolls_back(self):
+        original = TestInstaller.run
+
+        def run(installer, *args):
+            original(installer, *args)
+            if args[1:] == ("daemon-reload",) and not installer.rolling_back:
+                state = json.loads((self.fake / "units").read_text())
+                state["sparx-guard.service"]["pid"] = 200
+                (self.fake / "units").write_text(json.dumps(state))
+        before = self.snapshot()
+        with patch.object(TestInstaller, "run", run):
+            self.failed("sparx-guard.service changed during installation")
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse([line for line in self.log() if "restart" in line])
 
 
 class Pi4(InstallTests):
@@ -291,7 +407,7 @@ class Pi4(InstallTests):
         self.units()
 
     def test_first_install_and_rollback(self):
-        self.fail("systemctl restart")
+        self.fail_step("systemctl restart")
         self.failed("Previous files")
         self.assertEqual(self.snapshot(), {})
         self.apply()
@@ -302,15 +418,16 @@ class Pi4(InstallTests):
 
 
 class CommandLine(InstallTests):
-    def run_main(self, *args, user="sparx"):
+    def run_main(self, *args, user="sparx", uid=1000):
         output = io.StringIO()
         with patch("install.os.uname") as uname, patch("install.pwd.getpwuid") as getpwuid, \
                 patch("install.check_ros") as check_ros, contextlib.redirect_stdout(output), \
-                patch("install.Installer.path",
+                patch("install.os.geteuid", return_value=uid), \
+                patch("install.os.execvp") as execvp, patch("install.Installer.path",
                       lambda _, name: self.root / str(name).lstrip("/")):
             uname.return_value.nodename = "sparxpi"
             getpwuid.return_value.pw_name = user
-            self.check_ros = check_ros
+            self.check_ros, self.execvp = check_ros, execvp
             install.main(args)
         return output.getvalue()
 
@@ -327,9 +444,25 @@ class CommandLine(InstallTests):
         self.assertEqual(self.log(), [])
 
     def test_install_then_up_to_date(self):
-        self.assertIn("Installed", self.run_main())
+        self.run_main()
+        program, command = self.execvp.call_args.args
+        self.assertEqual(program, "sudo")
+        self.assertEqual(self.log(), [])
+        apply = command[command.index("--apply"):]
+        with self.assertRaisesRegex(SystemExit, "without --apply"):
+            self.run_main(*apply)
+        self.assertIn("Installed", self.run_main(*apply, user="root", uid=0))
         self.assertIn("Already up to date", self.run_main())
         self.assert_boundary()
+
+    def test_root_process_refuses_files_that_changed_after_the_check(self):
+        self.run_main("--replace", "/opt/sparx/monitor.py")
+        command = self.execvp.call_args.args[1]
+        monitor = self.root / "opt/sparx/monitor.py"
+        monitor.write_text("edited after the diff was shown\n")
+        with self.assertRaisesRegex(SystemExit, "changed since the check"):
+            self.run_main(*command[command.index("--apply"):], user="root", uid=0)
+        self.assertEqual(monitor.read_text(), "edited after the diff was shown\n")
 
     def test_wrong_user_and_problems_stop_early(self):
         with self.assertRaisesRegex(SystemExit, "Run as sparx"):
