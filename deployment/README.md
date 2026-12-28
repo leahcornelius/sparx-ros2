@@ -34,7 +34,11 @@ Before changing anything the installer requires the following. It lists what it 
 - Every installed file matches a released version. A newer or locally edited file stops the install. After reviewing its diff, `--replace PATH` overwrites that one file. Links and masked units are never overwritten.
 - The files in the checkout match the hashes in `install.py`, and the ROS workspace provides the needed packages.
 
-It then copies the files it will replace to a new `/var/backups/sparx-install.*` directory, installs, and restarts only the services in the table. Each must keep the same process running for 20 seconds. Any failed step, Ctrl-C or lost SSH session restores the previous files, enablement and running services. `ROLLBACK INCOMPLETE` lists what to repair by hand. A power loss or `kill -9` cannot be rolled back automatically. Use the manual rollback below.
+It then asks for the sudo password once and hands over to a single root process, which confirms nothing changed since the check. It copies the files it will replace to a new `/var/backups/sparx-install.*` directory, installs, and restarts only the services in the table. Each must keep the same process running for 20 seconds.
+
+Any failed step, Ctrl-C or lost SSH session restores the previous files, enablement and running services, with no further password needed. The rollback then checks the services too. `ROLLBACK INCOMPLETE` lists what to repair by hand. Everything shown is also saved in `install.log` in the backup directory, so after a lost session read the newest one with `sudo sh -c 'cat "$(ls -td /var/backups/sparx-install.*/ | head -1)install.log"'`.
+
+A power loss or `kill -9` cannot be rolled back automatically. It leaves `/var/backups/sparx-install-pending`, which names the backup from before the install. The next run reports it and installs and restarts everything again instead of saying it is up to date. If you use the manual rollback below instead, delete that file afterwards.
 
 When changing `run.sh`, `monitor.py` or `sparx_power.py`, append the new SHA256 to `RELEASES` in `install.py`. The tests fail until this is done.
 

@@ -2,7 +2,8 @@
 
 Use --dry-run first. The motor guard is the only program allowed to command the
 ESP32, so this never installs, enables or starts sparx-base and never touches
-sparx-guard. Only file installation and systemd use sudo.
+sparx-guard. After the checks, one root process installs and, if needed, rolls
+back. It never asks for a password part-way.
 """
 import argparse
 import difflib
@@ -12,6 +13,7 @@ from pathlib import Path
 import pwd
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from typing import NamedTuple
@@ -91,14 +93,6 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def say(*args):
-    # A lost SSH session must not interrupt a rollback.
-    try:
-        print(*args, flush=True)
-    except OSError:
-        pass
-
-
 def show(name):
     output = subprocess.run(
         ["systemctl", "--no-pager", "show",
@@ -122,8 +116,10 @@ class Installer:
         self.root = root
         self.units = [f"sparx-{role}.service" for role in (*self.host.services, "health")]
         self.replace = {self.path(name) for name in replace}
+        self.pending = self.path("var/backups/sparx-install-pending")
+        self.log = None
         self.written = []
-        self.enabling = self.restarting = self.rolling_back = False
+        self.marked = self.enabling = self.restarting = self.rolling_back = False
         self.signals = []
 
     def path(self, name):
@@ -179,16 +175,25 @@ class Installer:
             if state["UnitFileState"] not in ("", "enabled", "disabled"):
                 problems.append(f"{name} is {state['UnitFileState']}. Inspect it first")
         self.guard = show(GUARD)
+        self.interrupted = self.pending.read_text().strip() if self.pending.exists() else ""
         self.changes = [target for target in self.targets if target.old != target.new]
         return [problem for problem in problems if problem]
 
     def current(self):
-        return not self.changes and all(
+        return not self.changes and not self.interrupted and all(
             state["UnitFileState"] == "enabled" and state["SubState"] == "running"
             for state in self.before.values())
 
+    def digest(self):
+        """Tie the root process to the files that were shown and checked."""
+        return digest(repr([(str(target.dest), target.old, target.new)
+                            for target in self.targets]).encode())
+
     def describe(self):
         lines = []
+        if self.interrupted:
+            lines.append("An earlier install did not finish. Files and running services may "
+                         f"not match.\nIts backup is {self.interrupted}")
         for target in self.targets:
             action = ("unchanged" if target.old == target.new else
                       "create" if target.old is None else "replace")
@@ -218,30 +223,62 @@ class Installer:
         if self.signals and not self.rolling_back:
             raise InstallError(f"Interrupted by {signal.Signals(self.signals[0]).name}")
 
-    def sudo(self, *args):
+    def record(self, text):
+        # The terminal may be gone, so the log must not depend on it.
+        try:
+            if self.log:
+                with self.log.open("a") as log:
+                    log.write(text + "\n")
+        except OSError:
+            pass
+
+    def say(self, *args):
+        text = " ".join(map(str, args))
+        self.record(text)
+        try:
+            print(text, flush=True)
+        except OSError:
+            pass
+
+    def run(self, *args):
         self.check_interrupted()
-        subprocess.run(["sudo", *map(str, args)], check=True)
+        # Commands must not write to the terminal either. It fails after a hangup.
+        result = subprocess.run([str(arg) for arg in args], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if result.stdout.strip():
+            self.say(result.stdout.strip())
+        result.check_returncode()
         self.check_interrupted()
 
     def put(self, source, dest):
-        self.sudo("install", "-D", "-T", "-m", "0644", source, dest)
+        self.run("install", "-D", "-T", "-m", "0644", source, dest)
 
     def saved(self, dest):
         return self.backup / dest.relative_to("/")
 
-    def save(self, work):
+    def save(self):
         parent = self.path("var/backups")
-        self.sudo("mkdir", "-p", parent)
-        self.backup = Path(subprocess.check_output(
-            ["sudo", "mktemp", "-d", str(parent / "sparx-install.XXXXXXXX")],
-            text=True).strip())
-        say("Backup:", self.backup)
+        parent.mkdir(parents=True, exist_ok=True)
+        self.backup = Path(tempfile.mkdtemp(prefix="sparx-install.", dir=parent))
+        self.log = self.backup / "install.log"
+        self.say("Backup and log:", self.backup)
         for target in self.changes:
             if target.old is not None:
-                self.sudo("cp", "-a", "--parents", target.dest, self.backup)
-                self.sudo("cmp", target.dest, self.saved(target.dest))
-        (work / "plan.txt").write_text(self.describe() + "\n")
-        self.put(work / "plan.txt", self.backup / "plan.txt")
+                self.run("cp", "-a", "--parents", target.dest, self.backup)
+                self.run("cmp", target.dest, self.saved(target.dest))
+        (self.backup / "plan.txt").write_text(self.describe() + "\n")
+
+    def mark(self):
+        """Leave a note that survives a kill or power loss until the install is settled."""
+        if not self.interrupted:
+            self.marked = True
+            self.pending.write_text(str(self.backup) + "\n")
+            self.pending.chmod(0o644)
+        os.sync()
+
+    def unmark(self):
+        os.sync()
+        self.pending.unlink(missing_ok=True)
 
     def verify_boundary(self):
         problem = self.legacy_problem()
@@ -250,21 +287,18 @@ class Installer:
         if show(GUARD) != self.guard:
             raise InstallError(f"{GUARD} changed during installation. Inspect its journal")
 
-    def settle(self):
-        """Require each service to keep one process running past its first failures."""
-        first = {name: show(name) for name in self.units}
+    def settle(self, names):
+        """Return services that do not keep one process running past early failures."""
+        first = {name: show(name) for name in names}
         for _ in range(SETTLE_SECONDS):
             time.sleep(1)
             self.check_interrupted()
-        for name in self.units:
-            state = show(name)
-            if (state["SubState"] != "running" or state["UnitFileState"] != "enabled"
-                    or state["MainPID"] != first[name]["MainPID"]):
-                raise InstallError(f"{name} did not stay running. "
-                                   f"Check journalctl -b -u {name}")
+        last = {name: show(name) for name in names}
+        return [f"{name} did not stay running. Check journalctl -b -u {name}"
+                for name in names if last[name]["SubState"] != "running"
+                or last[name]["MainPID"] != first[name]["MainPID"]]
 
     def apply(self):
-        subprocess.run(["sudo", "-v"], check=True)
         handlers = {number: signal.signal(number, lambda n, _: self.signals.append(n))
                     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
         try:
@@ -274,20 +308,22 @@ class Installer:
             # Ignored signals are inherited, so Ctrl-C cannot stop the restore commands.
             for number in handlers:
                 signal.signal(number, signal.SIG_IGN)
-            say("Install failed:", error)
+            self.say("Install failed:", error)
             failures = self.rollback()
             if failures:
-                raise InstallError("ROLLBACK INCOMPLETE. Fix these by hand:\n  "
-                                   + "\n  ".join(failures)) from error
-            raise InstallError("Install failed. Previous files and service states "
-                               "are in place") from error
+                message = "ROLLBACK INCOMPLETE. Fix these by hand:\n  " + "\n  ".join(failures)
+            else:
+                message = "Install failed. Previous files and service states are in place"
+            self.record(message)
+            raise InstallError(message) from error
         finally:
             for number, handler in handlers.items():
                 signal.signal(number, handler)
 
     def _apply(self, work):
-        self.save(work)
+        self.save()
         self.verify_boundary()
+        self.mark()
         for target in self.changes:
             if target.dest.is_symlink() or (
                     target.dest.read_bytes() if target.dest.exists() else None) != target.old:
@@ -298,14 +334,20 @@ class Installer:
             self.put(source, target.dest)
             if target.dest.read_bytes() != target.new:
                 raise InstallError(f"{target.dest} was not written correctly")
-        self.sudo("systemctl", "daemon-reload")
+        self.run("systemctl", "daemon-reload")
         self.verify_boundary()
         self.enabling = True
-        self.sudo("systemctl", "enable", *self.units)
+        self.run("systemctl", "enable", *self.units)
         self.restarting = True
-        self.sudo("systemctl", "restart", *self.units)
-        self.settle()
+        self.run("systemctl", "restart", *self.units)
+        problems = self.settle(self.units)
+        problems += [f"{name} is not enabled" for name in self.units
+                     if show(name)["UnitFileState"] != "enabled"]
+        if problems:
+            raise InstallError("\n  ".join(problems))
         self.verify_boundary()
+        self.unmark()
+        self.say("Installed. Services stayed running for", SETTLE_SECONDS, "seconds.")
 
     def rollback(self):
         """Undo in reverse. Keep going after a failure and return what is left."""
@@ -314,7 +356,7 @@ class Installer:
 
         def attempt(*args):
             try:
-                self.sudo(*args)
+                self.run(*args)
             except (OSError, subprocess.SubprocessError):
                 failures.append("sudo " + " ".join(map(str, args)))
 
@@ -346,10 +388,28 @@ class Installer:
             if found != target.old:
                 failures.append(f"{target.dest} does not match its previous content")
         try:
+            failures += self.service_differences()
             self.verify_boundary()
+            if not failures and self.marked:
+                self.unmark()
         except (InstallError, OSError, subprocess.SubprocessError) as error:
             failures.append(str(error))
         return failures
+
+    def service_differences(self):
+        problems = []
+        if self.restarting:
+            # A service that was already failing cannot be expected to stay up.
+            problems += self.settle([name for name in self.units
+                                     if self.before[name]["SubState"] == "running"])
+        for name, before in self.before.items():
+            now = show(name)
+            if now["UnitFileState"] != before["UnitFileState"]:
+                problems.append(f"{name} is {now['UnitFileState'] or 'not installed'}, "
+                                f"was {before['UnitFileState'] or 'not installed'}")
+            if self.active(now) and not self.active(before):
+                problems.append(f"{name} is running, was {before['ActiveState']}")
+        return problems
 
 
 def main(argv=None):
@@ -359,16 +419,26 @@ def main(argv=None):
                         help="run every check, show the plan and diffs, change nothing")
     parser.add_argument("--replace", action="append", default=[], metavar="PATH",
                         help="overwrite this newer or locally modified file after a backup")
+    parser.add_argument("--apply", metavar="DIGEST", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     hostname = os.uname().nodename
     if hostname not in HOSTS:
         raise SystemExit("Unknown host " + hostname)
     host = HOSTS[hostname]
-    if pwd.getpwuid(os.getuid()).pw_name != host.user:
+    if args.apply:
+        if os.geteuid() != 0:
+            raise SystemExit("Run without --apply")
+    elif pwd.getpwuid(os.getuid()).pw_name != host.user:
         raise SystemExit("Run as " + host.user + " without sudo")
     installer = Installer(hostname, replace=args.replace)
     try:
         problems = installer.plan()
+        if args.apply:
+            if problems or installer.digest() != args.apply:
+                raise InstallError("Nothing was changed. Something changed since the check:\n  "
+                                   + "\n  ".join(problems or ["installed files"]))
+            installer.apply()
+            return
         print(installer.describe())
         print(*installer.diff(), sep="\n")
         if problems:
@@ -379,8 +449,12 @@ def main(argv=None):
         elif installer.current():
             print("Already up to date. Nothing was changed.")
         else:
-            installer.apply()
-            print("Installed. Services stayed running for", SETTLE_SECONDS, "seconds.")
+            # One sudo call for everything. After a lost SSH session sudo could no
+            # longer ask for a password, which would block the rollback.
+            sys.stdout.flush()
+            os.execvp("sudo", ["sudo", sys.executable, "-I", "-B", str(Path(__file__).resolve()),
+                               "--apply", installer.digest(),
+                               *(f"--replace={path}" for path in args.replace)])
     except (InstallError, OSError, subprocess.SubprocessError) as error:
         raise SystemExit(str(error)) from None
 
