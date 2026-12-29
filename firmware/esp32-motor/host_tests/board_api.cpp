@@ -45,5 +45,12 @@ size_t board_waiting() {
 uint64_t board_now_us() { return board::nowUs; }
 int board_pulse(int pin) { return board::attached[pin] ? board::pulse[pin] : 0; }
 unsigned long board_moving_writes() { return board::movingWrites; }
+void board_volts(int pin, uint32_t mv) { board::millivolts[pin] = mv; }
+unsigned long board_analog_reads() { return board::analogReads; }
+int board_saved() { return board::savedVolts; }
+void board_save(int value, int fails) {
+  board::savedVolts = value;
+  board::saveFails = fails;
+}
 void board_hang() { board::hang = true; }
 }

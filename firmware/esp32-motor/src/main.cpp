@@ -45,17 +45,24 @@
 
   Replies:
     BOOT SPARX_ESP32_SERIAL_DRIVE 1.0
-    INFO build=<build> reset=<esp_reset_reason number>
+    INFO build=<build> reset=<esp_reset_reason number> volts=<0|1>
     READY
     PONG
     OK <seq>
     ERR <seq> <reason>
     TEL <ms> <armed> <failsafe> <throttle> <steering> <rc1_us> <rc2_us> <age_ms>
+    TEL VOLT <ms> <gpio34_mean_mv> <gpio34_lowest_mv> <gpio35_mean_mv> <gpio35_lowest_mv>
     STATUS <ms> <armed> <failsafe> <throttle> <steering> <rc1_us> <rc2_us> <age_ms> <timeout_ms> <maxThrottleUs> <maxSteerUs> <invertThrottle> <invertSteering> <swapChannels>
+
+  Voltage readings, off unless turned on:
+    CFG <seq> volts 1 turns them on and CFG <seq> volts 0 turns them off. The
+    board remembers it without power. It is refused while armed. When off, the
+    two pins are never read and nothing more is printed.
 */
 
 #include <Arduino.h>
 #include <ESP32Servo.h>
+#include <Preferences.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 
@@ -73,13 +80,16 @@ static const char* FW_NAME = "SPARX_ESP32_SERIAL_DRIVE";
 // Protocol version. pi_guard refuses to start unless this is exactly 1.0.
 static const char* FW_VERSION = "1.0";
 // Firmware build. Change this with every release that is flashed.
-static const char* FW_BUILD = "1.1";
+static const char* FW_BUILD = "1.2";
 
 // =====================
 // Pin config
 // =====================
 static const int RC1_PIN = 18;
 static const int RC2_PIN = 19;
+
+// Voltage dividers. These pins can only be inputs, and are on ADC1.
+static const int VOLT_PINS[2] = {34, 35};
 
 // =====================
 // RC pulse config
@@ -121,6 +131,17 @@ static int lastRc2Us = PULSE_NEUTRAL;
 // Telemetry
 static const unsigned long TELEMETRY_INTERVAL_MS = 250;
 static uint32_t lastTelemetryMs = 0;
+
+// Voltage readings, in mV at the pin. Whoever reads them knows the dividers.
+static const uint32_t VOLT_SAMPLE_MS = 1;  // one pin each time, in turn
+static const int VOLT_READS = 4;           // averaged, because single reads are noisy
+static const uint32_t VOLT_REPORT_MS = 1000;
+static const uint32_t VOLT_AFTER_TEL_MS = 100;  // keeps the two lines apart
+static bool voltsOn = false;
+static int voltPin = 0;
+static uint32_t voltSum[2], voltCount[2], voltLowest[2];
+static uint32_t lastVoltSampleMs = 0;
+static uint32_t lastVoltReportMs = 0;
 
 // Serial line buffer
 static const size_t LINE_BUF_LEN = 128;
@@ -277,6 +298,31 @@ static void printTelemetry() {
   );
 }
 
+static void clearVolts() {
+  for (int i = 0; i < 2; i++) {
+    voltSum[i] = 0;
+    voltCount[i] = 0;
+    voltLowest[i] = UINT32_MAX;
+  }
+}
+
+// Off when nothing was saved, or if it cannot be read.
+static bool loadVoltsOn() {
+  Preferences saved;
+  if (!saved.begin("sparx", true)) return false;
+  bool on = saved.getBool("volts", false);
+  saved.end();
+  return on;
+}
+
+static bool saveVoltsOn(bool on) {
+  Preferences saved;
+  if (!saved.begin("sparx", false)) return false;
+  bool ok = saved.putBool("volts", on) == 1;
+  saved.end();
+  return ok;
+}
+
 static void printStatus() {
   Serial.printf(
     "STATUS %lu %d %d %ld %ld %d %d %lu %lu %d %d %d %d %d\n",
@@ -310,6 +356,7 @@ static void printHelp() {
   Serial.println("  CFG <seq> invert_throttle <0|1>");
   Serial.println("  CFG <seq> invert_steering <0|1>");
   Serial.println("  CFG <seq> swap_channels <0|1>");
+  Serial.println("  CFG <seq> volts <0|1>");
   Serial.println("  STATUS");
 }
 
@@ -478,6 +525,23 @@ static void handleConfig(char* argv[], int argc) {
       return;
     }
     swapChannels = flag;
+  } else if (strcasecmp(key, "volts") == 0) {
+    if (!parseBoolStrict(value, flag)) {
+      replyErr(seq, "BAD_VALUE");
+      return;
+    }
+    // Saving pauses the program for some milliseconds, so never while driving.
+    if (armed) {
+      replyErr(seq, "ARMED");
+      return;
+    }
+    if (flag != voltsOn && !saveVoltsOn(flag)) {
+      replyErr(seq, "NOT_SAVED");
+      return;
+    }
+    voltsOn = flag;
+    clearVolts();
+    lastVoltReportMs = millis();
   } else {
     replyErr(seq, "UNKNOWN_KEY");
     return;
@@ -572,6 +636,35 @@ static void updateTelemetry() {
   }
 }
 
+// The line starts with TEL because pi_guard ignores those, and stops the robot
+// on any line it does not know.
+static void updateVolts() {
+  if (!voltsOn) {
+    return;
+  }
+
+  uint32_t now = millis();
+  if (now - lastVoltSampleMs >= VOLT_SAMPLE_MS) {
+    lastVoltSampleMs = now;
+    uint32_t sum = 0;
+    for (int i = 0; i < VOLT_READS; i++) sum += analogReadMilliVolts(VOLT_PINS[voltPin]);
+    uint32_t mv = sum / VOLT_READS;
+    voltSum[voltPin] += mv;
+    voltCount[voltPin]++;
+    if (mv < voltLowest[voltPin]) voltLowest[voltPin] = mv;
+    voltPin = 1 - voltPin;
+  }
+
+  if (now - lastVoltReportMs >= VOLT_REPORT_MS && now - lastTelemetryMs >= VOLT_AFTER_TEL_MS &&
+      voltCount[0] > 0 && voltCount[1] > 0) {
+    lastVoltReportMs = now;
+    Serial.printf("TEL VOLT %lu %lu %lu %lu %lu\n", (unsigned long)now,
+                  (unsigned long)(voltSum[0] / voltCount[0]), (unsigned long)voltLowest[0],
+                  (unsigned long)(voltSum[1] / voltCount[1]), (unsigned long)voltLowest[1]);
+    clearVolts();
+  }
+}
+
 // =====================
 // Setup / loop
 // =====================
@@ -586,7 +679,9 @@ void setup() {
   ESP_ERROR_CHECK(esp_task_wdt_add(nullptr));
 
   Serial.printf("BOOT %s %s\n", FW_NAME, FW_VERSION);
-  Serial.printf("INFO build=%s reset=%d\n", FW_BUILD, (int)esp_reset_reason());
+  voltsOn = loadVoltsOn();
+  clearVolts();
+  Serial.printf("INFO build=%s reset=%d volts=%d\n", FW_BUILD, (int)esp_reset_reason(), voltsOn ? 1 : 0);
 
   // ESP32Servo timer allocation. Not strictly always needed, but it makes
   // timer use explicit and avoids some of the library's little surprises.
@@ -615,4 +710,5 @@ void loop() {
   readSerialLine();
   updateFailsafe();
   updateTelemetry();
+  updateVolts();
 }

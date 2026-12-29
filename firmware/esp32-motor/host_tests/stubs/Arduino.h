@@ -5,6 +5,7 @@
 
 unsigned long millis();
 void delay(uint32_t ms);
+uint32_t analogReadMilliVolts(uint8_t pin);
 
 struct FakeSerial {
   void begin(unsigned long baud);

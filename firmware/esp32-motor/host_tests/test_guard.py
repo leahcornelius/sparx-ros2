@@ -215,6 +215,34 @@ class GuardTests(unittest.TestCase):
         self.start_guard()
         self.assert_recovered()
 
+    def test_voltage_readings_are_noted_and_never_disturb_driving(self):
+        said = []
+        with patch.object(service, "log", said.append):
+            self.guard.shutdown()
+            self.guard.persist(stop=True)
+            self.board.volts(1700, 1700)
+            self.board.boot()
+            self.board.run(0.02)
+            self.board.ask("CFG 1 volts 1", wait=0.1)
+            self.start_guard()
+            self.arm()
+            self.drive(seconds=30)
+            self.assertTrue(said)
+            self.assertFalse([s for s in said if "LOW" in s])
+            self.board.volts(1700, 1500)  # 4.5 V at Pi 4 only
+            self.drive(seconds=3)
+        low = [s for s in said if "LOW" in s]
+        self.assertTrue(2 <= len(low) <= 4, said)
+        self.assertIn("regulator 5.10 V, lowest 5.10 V", low[-1])
+        self.assertIn("Pi 4 4.50 V, lowest 4.50 V", low[-1])
+        self.act("release")
+        self.assert_recovered()
+
+    def test_damaged_and_unconnected_voltage_lines(self):
+        for line in ("TEL VOLT ", "TEL VOLT 1 2 3", "TEL VOLT 1 x 2 3 4", "TEL VOLT 1 2 3 4 5 6"):
+            self.assertIsNone(service.volts(line))
+        self.assertIn("Pi 4 not connected", service.volts_text(service.volts("TEL VOLT 1 1700 1690 140 0")))
+
     def test_shutdown_while_driving(self):
         self.arm()
         self.drive()
@@ -224,29 +252,52 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(json.loads(self.path.read_text())["stop"] is False)
 
 
-class ProbeTests(unittest.IsolatedAsyncioTestCase):
-    async def test_bench_probe(self):
-        """deployment/check_esp_watchdog.py, run from start to finish."""
-        board = Board()
-        port = Port(board)
+class ScriptTests(unittest.IsolatedAsyncioTestCase):
+    """The scripts for the Pi 3, run from start to finish."""
+
+    def setUp(self):
+        self.board = Board()
+        self.said = []
+
+    async def script(self, name, *args):
+        port = Port(self.board)
         serial = types.ModuleType("serial")
         serial.Serial = lambda **_: port
 
         async def sleep(seconds):
-            board.run(seconds)
+            self.board.run(seconds)
 
-        spec = importlib.util.spec_from_file_location(
-            "check_esp_watchdog", ROOT / "deployment/check_esp_watchdog.py")
-        probe = importlib.util.module_from_spec(spec)
+        spec = importlib.util.spec_from_file_location(name, ROOT / f"deployment/{name}.py")
+        script = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, serial=serial), \
-                patch.object(service.time, "monotonic", lambda: board.now), \
-                patch("builtins.print"):
-            spec.loader.exec_module(probe)
-            with patch.object(probe, "require_legacy_mask"), \
-                    patch.object(probe, "migrate", lambda _: Calibration()), \
-                    patch.object(probe, "fcntl"), patch.object(probe.asyncio, "sleep", sleep):
-                await probe.main()
-        self.assertEqual(board.pulses, NEUTRAL)
+                patch.object(service.time, "monotonic", lambda: self.board.now), \
+                patch("sys.stderr"), \
+                patch("builtins.print", lambda *text, **_: self.said.append(" ".join(map(str, text)))):
+            spec.loader.exec_module(script)
+            with patch.object(script, "require_legacy_mask"), \
+                    patch.object(script, "migrate", lambda _: Calibration()), \
+                    patch.object(script, "fcntl"), patch.object(script.asyncio, "sleep", sleep):
+                await script.main(*args)
+        self.assertEqual(self.board.pulses, NEUTRAL)
+
+    async def test_bench_probe(self):
+        await self.script("check_esp_watchdog")
+        self.assertIn("PASS", self.said[-1])
+
+    async def test_bench_probe_with_voltage_readings_on(self):
+        await self.script("esp_voltage", "on")
+        self.assertIn("readings are on", self.said[-1])
+        await self.script("check_esp_watchdog")
+        self.assertIn("PASS", self.said[-1])
+
+    async def test_voltage_script(self):
+        with self.assertRaisesRegex(SystemExit, "Turn them on first"):
+            await self.script("esp_voltage", "watch")
+        await self.script("esp_voltage", "on")
+        self.assertEqual(self.board.lib.board_saved(), 1)
+        await self.script("esp_voltage", "off")
+        self.assertEqual(self.board.lib.board_saved(), 0)
+        self.assertEqual(self.board.moving_writes, 0)
 
 
 if __name__ == "__main__":

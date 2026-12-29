@@ -24,11 +24,11 @@ At start the board prints three lines:
 
 ```text
 BOOT SPARX_ESP32_SERIAL_DRIVE 1.0
-INFO build=1.1 reset=1
+INFO build=1.2 reset=1 volts=0
 READY
 ```
 
-`1.0` is the protocol version. `pi_guard` checks it exactly, so it stays the same while the protocol works with the guard. `build` identifies the firmware, and firmware older than 1.1 prints no `INFO` line. `reset` is the `esp_reset_reason()` number: 1 power-on or reset line, 4 crash, 5 interrupt watchdog, 6 task watchdog, 9 brownout.
+`1.0` is the protocol version. `pi_guard` checks it exactly, so it stays the same while the protocol works with the guard. `build` identifies the firmware, and firmware older than 1.1 prints no `INFO` line. `reset` is the `esp_reset_reason()` number: 1 power-on or reset line, 4 crash, 5 interrupt watchdog, 6 task watchdog, 9 brownout. `volts` says whether the voltage readings are on.
 
 ### Safety rules
 
@@ -51,7 +51,33 @@ Pins:
 ```text
 RC1 = GPIO18
 RC2 = GPIO19
+Regulator output, through a divider = GPIO34, input only
+Pi 4's 5 V pin, through a divider   = GPIO35, input only
 ```
+
+### Voltage readings
+
+They are **off** until someone turns them on, and the board remembers the choice without power. When off, GPIO34 and GPIO35 are never read, so nothing has to be wired.
+
+Each divider is 20 kΩ from the 5.1 V point to the pin, 10 kΩ from the pin to ground, and 100 nF across the 10 kΩ. The ESP32 and the regulator must share a ground. Measure about 1.7 V at the middle of each divider **before** connecting it to the board. Never connect more than 3 V.
+
+On the Pi 3, from the release folder, with nobody driving:
+
+```bash
+sudo systemctl stop sparx-guard
+sudo python3 -B -m deployment.esp_voltage on      # or off, or watch
+sudo systemctl start sparx-guard
+```
+
+Or type `CFG 1 volts 1` in the serial monitor. It is refused with `ERR <seq> ARMED` while armed.
+
+When on, the board samples each pin about 500 times a second and prints one line a second, in mV at the pins:
+
+```text
+TEL VOLT <ms> <gpio34 mean> <gpio34 lowest> <gpio35 mean> <gpio35 lowest>
+```
+
+Multiply by 3 for the real voltage. It starts with `TEL` because the guard ignores such lines, also the versions from before this was added. A guard from this version also writes the readings to its log, one a minute and every one with a dip under 4.75 V: `journalctl -u sparx-guard | grep -i voltage`. The resistors and the ADC each add a few percent, so compare one steady reading with a meter. A dip shorter than about 2 ms can be missed.
 
 ## Tests on a PC
 
@@ -86,7 +112,7 @@ Do this only with the motor driver isolated from its battery and the E-stop enga
 
    Do not continue unless the second command reports `verify OK`.
 4. Flash with `pio run -t upload --upload-port COM5`.
-5. Run `pio device monitor -p COM5`, press the board's reset button, and check for `INFO build=1.1`.
+5. Run `pio device monitor -p COM5`, press the board's reset button, and check for `INFO build=1.2`.
 
 To roll back, repeat steps 1 and 2, then write the copy and press reset:
 
@@ -111,7 +137,7 @@ The real pulses are slightly shorter than requested. The servo library runs at 5
 
 The period must be 20 ms. The steps next to neutral are 1465 and 1504 µs, so a reading near either of those is a fault, not measurement error. These values come from the pinned library source and have not been measured on the board.
 
-1. **Start.** The three start lines appear with `build=1.1`, and both outputs are neutral, 1480 to 1489 µs. Telemetry still says 1500.
+1. **Start.** The three start lines appear with `build=1.2`, and both outputs are neutral, 1480 to 1489 µs. Telemetry still says 1500.
 2. **Timeout.** With the cable back on the Pi 3 and the guard stopped, run `deployment/check_esp_watchdog.py` from this commit the same way as during commissioning. It must end with `PASS: ESP32 timed out to neutral, disarmed and refused a late command.`
 3. **Guard.** Start the guard. Reset the stop, claim, arm, drive and release from Studio. Drive for several minutes without an unexpected stop.
 4. **Re-arm.** While holding a drive command, freeze the guard with `sudo systemctl kill -s STOP sparx-guard` for 2 s, then send `-s CONT`. The outputs must go neutral and stay there. Claiming and arming again must work without a restart.

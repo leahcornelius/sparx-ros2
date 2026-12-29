@@ -41,7 +41,7 @@ TTY = ("/dev/serial/by-id/"
 LIST = "SHA256SUMS"
 PASSED = "PASSED.json"
 # Copied from the checkout that makes the release, like this script. Not installed.
-TOOLS = ("guard_release.py", "guard_preflight.py", "check_esp_watchdog.py")
+TOOLS = ("guard_release.py", "guard_preflight.py", "check_esp_watchdog.py", "esp_voltage.py")
 STARTED = "ESP32 startup verified: disarmed and neutral."
 STOPPED = "Shutdown: disarmed and neutral"
 CYCLES = 5

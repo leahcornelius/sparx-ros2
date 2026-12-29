@@ -120,10 +120,10 @@ If the old guard fails check 3 and the new one is the fix, `guard install --repl
 
 ### Flash the new ESP32 firmware
 
-Only after the new guard has passed 1 to 3, so that one thing changes at a time. This applies once the release includes firmware build 1.1. Follow "Flash and roll back" and then "Bench checks after flashing" in [the firmware README](../firmware/esp32-motor/README.md), with motor power still isolated.
+Only after the new guard has passed 1 to 3, so that one thing changes at a time. This applies once the release includes firmware build 1.2, which is 1.1 with voltage readings that are off by default. Follow "Flash and roll back" and then "Bench checks after flashing" in [the firmware README](../firmware/esp32-motor/README.md), with motor power still isolated.
 
 - Save and verify the copy of the old firmware first. It is the only way back.
-- The start line `INFO build=1.1` shows that the new firmware is on the board. The old firmware prints no `INFO` line.
+- The start line `INFO build=1.2` shows that the new firmware is on the board. The old firmware prints no `INFO` line.
 - After flashing, run the watchdog check from the release folder, with the guard stopped. It fails on the old firmware by design.
 
   ```bash

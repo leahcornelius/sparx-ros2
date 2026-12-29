@@ -33,7 +33,7 @@ class FirmwareTests(unittest.TestCase):
 
     def test_boot_lines(self):
         self.assertEqual(self.board.lines(),
-                         ["BOOT SPARX_ESP32_SERIAL_DRIVE 1.0", "INFO build=1.1 reset=1", "READY"])
+                         ["BOOT SPARX_ESP32_SERIAL_DRIVE 1.0", "INFO build=1.2 reset=1 volts=0", "READY"])
         self.assert_stopped(failsafe=False)
 
     # M3: timeout and sequence numbers
@@ -168,7 +168,7 @@ class FirmwareTests(unittest.TestCase):
         self.assertFalse(self.board.run(3))
         self.assertLess(self.board.now - start, 1.3)
         self.board.run(0.1)
-        self.assertIn("INFO build=1.1 reset=6", self.board.lines())
+        self.assertIn("INFO build=1.2 reset=6 volts=0", self.board.lines())
         self.assertEqual(self.board.ask("DRV 3 500 0"), ["ERR 3 NOT_ARMED"])
         self.assertEqual(self.board.pulses, NEUTRAL)
 
@@ -217,6 +217,63 @@ class FirmwareTests(unittest.TestCase):
             with self.subTest(line):
                 self.board.ask(line)
                 self.assertEqual(self.board.moving_writes, 0)
+
+    # Voltage readings
+
+    def readings(self, seconds):
+        self.board.lines()
+        self.board.run(seconds)
+        return [[int(n) for n in line.split()[2:]] for line in self.board.lines()
+                if line.startswith("TEL VOLT ")]
+
+    def test_voltage_is_off_and_the_pins_untouched_until_asked(self):
+        self.assertEqual(self.readings(5), [])
+        self.assertEqual(self.board.lib.board_analog_reads(), 0)
+
+    def test_voltage_reports_the_mean_and_a_short_dip(self):
+        self.board.volts(1700, 1650)
+        self.assertEqual(self.board.ask("CFG 1 volts 1", wait=0.1), ["OK 1"])
+        self.board.run(1.2)
+        self.board.volts(1700, 1400)
+        self.board.run(0.005)
+        self.board.volts(1700, 1650)
+        found = self.readings(3)
+        self.assertEqual(len(found), 3)
+        self.assertEqual(found[0][1:3], [1700, 1700])
+        self.assertEqual(found[0][4], 1400)
+        self.assertTrue(1640 < found[0][3] <= 1650)
+        self.assertEqual(found[1][1:], [1700, 1700, 1650, 1650])  # the dip is reported once
+
+    def test_voltage_setting_survives_a_reset_and_can_be_turned_off(self):
+        self.board.ask("CFG 1 volts 1", wait=0.1)
+        self.board.boot()
+        self.board.run(0.02)
+        self.assertIn("INFO build=1.2 reset=1 volts=1", self.board.lines())
+        self.assertTrue(self.readings(2))
+        self.assertEqual(self.board.ask("CFG 1 volts 0", wait=0.1), ["OK 1"])
+        reads = self.board.lib.board_analog_reads()
+        self.assertEqual(self.readings(3), [])
+        self.assertEqual(self.board.lib.board_analog_reads(), reads)
+        self.board.boot()
+        self.assertEqual(self.readings(3), [])
+
+    def test_voltage_setting_is_refused_while_armed_or_wrong_or_unsaved(self):
+        self.assertEqual(self.board.ask("CFG 1 volts 2"), ["ERR 1 BAD_VALUE"])
+        self.board.lib.board_save(-1, 1)
+        self.assertEqual(self.board.ask("CFG 2 volts 1", wait=0.1), ["ERR 2 NOT_SAVED"])
+        self.board.lib.board_save(-1, 0)
+        self.drive(seq=3)
+        self.assertEqual(self.board.ask("CFG 5 volts 1"), ["ERR 5 ARMED"])
+        self.assertEqual(self.board.pulses, (1600, 1400))
+        self.assertEqual(self.readings(2), [])
+
+    def test_timeout_is_as_fast_with_voltage_on(self):
+        self.board.ask("CFG 1 volts 1", wait=0.1)
+        self.drive(seq=2)
+        self.board.run(0.24)
+        self.assertEqual(self.board.pulses, (1600, 1400))
+        self.board.run(0.06)
+        self.assertEqual(self.board.pulses, NEUTRAL)
 
     def test_random_input(self):
         fuzz = build("fuzz.cpp", "-O1", "-g", "-fsanitize=address,undefined",

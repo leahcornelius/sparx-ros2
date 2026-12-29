@@ -100,8 +100,9 @@ static std::string command() {
     case 5: return pick(0, 1) ? "PING" : "HELP";
     case 6: {
       static const char* keys[] = {"max_throttle_us", "max_steer_us", "invert_throttle",
-                                   "swap_channels", "timeout_ms", "nothing"};
-      return "CFG " + seqText() + " " + keys[pick(0, 5)] + " " + std::to_string(pick(-10, 700));
+                                   "swap_channels", "timeout_ms", "volts", "nothing"};
+      return "CFG " + seqText() + " " + keys[pick(0, 6)] + " " +
+             std::to_string(pick(0, 1) ? pick(0, 1) : pick(-10, 700));
     }
     case 7: return "TEST " + seqText() + " rc1_pos";
     default: return "DRV " + seqText() + " " + driveValue() + " " + driveValue();

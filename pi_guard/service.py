@@ -23,6 +23,10 @@ from .transport import serve, watchdog
 CONFIG = Path("/etc/sparx-guard")
 INTERLOCK = Path("/var/lib/sparx-guard/interlock.json")
 LEGACY_UNIT = Path("/etc/systemd/system/sparx-base.service")
+VOLT_LINE = "TEL VOLT "
+VOLT_DIVIDER = 3.0  # 20 kOhm above 10 kOhm. The board reports mV at its pins.
+VOLT_LOW = 4.75  # V
+VOLT_WIRED = 3.0  # V. Below this on average, a divider is not connected.
 STOP_NOT_SAVED = 3  # Exit status. sparx-guard.service does not restart after it.
 
 
@@ -100,10 +104,41 @@ class PiVoltage:
         return None
 
 
+def volts(line):
+    """The voltages in a TEL VOLT line as (mean, lowest) at the regulator, then at Pi 4. None if damaged."""
+    try:
+        values = [int(v) * VOLT_DIVIDER / 1000 for v in line[len(VOLT_LINE):].split()[1:]]
+        return (tuple(values[:2]), tuple(values[2:])) if len(values) == 4 else None
+    except ValueError:
+        return None
+
+
+def volts_text(found):
+    return ", ".join(f"{name} {mean:.2f} V, lowest {low:.2f} V" if mean >= VOLT_WIRED else f"{name} not connected"
+                     for name, (mean, low) in zip(("regulator", "Pi 4"), found))
+
+
+class VoltLog:
+    """Notes the board's voltage readings: every one with a dip, and otherwise one a minute."""
+
+    def __init__(self):
+        self.next = 0
+
+    def __call__(self, line):
+        found, now = volts(line), time.monotonic()
+        if not found:
+            return
+        low = any(mean >= VOLT_WIRED and lowest < VOLT_LOW for mean, lowest in found)
+        if low or now >= self.next:
+            self.next = now + 60
+            log(("LOW VOLTAGE: " if low else "Voltage: ") + volts_text(found))
+
+
 class SerialPeer:
     def __init__(self, port, cfg):
         self.port = port
         self.pending = bytearray()
+        self.volt_log = VoltLog()
         print("Serial open. Waiting for ESP32 BOOT and READY.", file=sys.stderr, flush=True)
         self.wait_for_boot()
         for n, cmd in enumerate(
@@ -181,6 +216,9 @@ class SerialPeer:
         while time.monotonic() < end:
             line = self.read(end)
             self.trace.append(line[:100])
+            if line.startswith(VOLT_LINE):
+                self.volt_log(line)
+                continue
             if not line or line.startswith("TEL "):
                 continue
             if line.startswith("BOOT ") or line == "READY":

@@ -37,12 +37,14 @@ class Board:
         self.start_ms = start_ms
         self.offset = 0.0
         self.lib = None
+        self.pins = 0, 0
         self.boot()
 
     def boot(self, reason=1):
         """Reset the board. 1 is power-on or the reset line, 6 the task watchdog."""
         if self.lib:
             self.offset = self.now
+        saved = self.lib.board_saved() if self.lib else -1
         self.partial = b""
         # A new copy gives new firmware variables. It stays on disk, because the
         # loader reuses a loaded library if a file gets the same name or inode.
@@ -55,8 +57,10 @@ class Board:
         lib.board_receive.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
         lib.board_receive.restype = lib.board_waiting.restype = ctypes.c_size_t
         lib.board_now_us.restype = ctypes.c_uint64
-        lib.board_moving_writes.restype = ctypes.c_ulong
+        lib.board_moving_writes.restype = lib.board_analog_reads.restype = ctypes.c_ulong
+        lib.board_save(saved, 0)
         self.lib = lib
+        self.volts(*self.pins)
         if not lib.board_boot(self.start_ms, reason):
             raise AssertionError("Watchdog reset during setup")
 
@@ -80,6 +84,12 @@ class Board:
             return True
         self.boot(reason=6)
         return False
+
+    def volts(self, gpio34, gpio35):
+        """Set the mV at the two divider pins."""
+        self.pins = gpio34, gpio35
+        self.lib.board_volts(34, gpio34)
+        self.lib.board_volts(35, gpio35)
 
     def hang(self):
         """Make the next pass of loop() get stuck."""

@@ -14,6 +14,7 @@
 
 #include "Arduino.h"
 #include "ESP32Servo.h"
+#include "Preferences.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 
@@ -47,6 +48,11 @@ uint64_t watchdogUs = 0;               // 0 means not set up
 bool watchdogSubscribed = false;
 uint64_t lastFeedUs = 0;
 bool hang = false;
+
+uint32_t millivolts[40] = {};          // at each pin
+unsigned long analogReads = 0;
+int savedVolts = -1;                   // -1 means never saved
+bool saveFails = false;
 
 void advance(uint64_t us) {
   nowUs += us;
@@ -124,6 +130,31 @@ void Servo::writeMicroseconds(int us) {
   board::pulse[pin_] = us;
   if (us != 1500) board::movingWrites++;
 }
+
+uint32_t analogReadMilliVolts(uint8_t pin) {
+  if (pin != 34 && pin != 35) abort();  // the others are outputs or on ADC2
+  board::analogReads++;
+  board::advance(60);
+  return board::millivolts[pin];
+}
+
+bool Preferences::begin(const char* name, bool readOnly) {
+  if (std::string(name) != "sparx") abort();
+  readOnly_ = readOnly;
+  return !readOnly || board::savedVolts >= 0;  // reading fails until something was saved
+}
+bool Preferences::getBool(const char* key, bool otherwise) {
+  if (std::string(key) != "volts") abort();
+  return board::savedVolts < 0 ? otherwise : board::savedVolts == 1;
+}
+size_t Preferences::putBool(const char* key, bool value) {
+  if (std::string(key) != "volts" || readOnly_) abort();
+  board::advance(30000);
+  if (board::saveFails) return 0;
+  board::savedVolts = value;
+  return 1;
+}
+void Preferences::end() {}
 
 int esp_reset_reason() { return board::resetReason; }
 esp_err_t esp_task_wdt_init(uint32_t seconds, bool panic) {

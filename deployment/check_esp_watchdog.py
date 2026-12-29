@@ -46,7 +46,7 @@ async def main():
             deadline = time.monotonic() + 1.2
             while time.monotonic() < deadline:
                 line = peer.read(deadline)
-                if not line.startswith("TEL "):
+                if not line.startswith("TEL ") or line.startswith("TEL VOLT "):
                     continue
                 _, ms, armed, failsafe, throttle, steer, rc1, rc2, age = line.split()
                 if int(ms) < driving["ms"] or failsafe != "1":
