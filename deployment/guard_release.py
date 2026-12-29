@@ -403,7 +403,8 @@ class Pi:
         release, files = good[matches[0]]
         self.require_stopped()
         if not self.differences(release):
-            print("Already installed. Nothing was changed.")
+            self.keep_running()
+            print("Already installed. The guard was not changed.")
             return
         self.keep_limits(files, without_limits)
         self.put(release, files)

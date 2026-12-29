@@ -487,6 +487,11 @@ class OnPi(Base):
         self.assertEqual(quiet(self.pi.check, self.old.release).count("PASS"), 3)
         self.pi.needrestart.write_text("# edited\n")
         self.refused("Automatic updates can restart", self.pi.check, self.old.release)
+        # Rollback repairs it too, even with nothing else to roll back.
+        self.pass_test()
+        self.pi.needrestart.write_text("# edited\n")
+        self.assertIn("wrote", quiet(self.pi.rollback, self.old.commit))
+        self.assertEqual(self.pi.needrestart.read_text(), gr.NEEDRESTART)
 
     def test_the_needrestart_override_matches_only_the_guard(self):
         script = ("my %nrconf; eval $ARGV[0]; die $@ if $@; my @k = keys %{$nrconf{override_rc}};"

@@ -173,7 +173,10 @@ Latch the software stop and close Studio. Pause automatic updates on the Pi 3. A
 
 ```bash
 sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer
+systemctl is-active apt-daily.service apt-daily-upgrade.service
 ```
+
+Both lines must say `inactive`. An update that already started carries on, so wait for it. Do not stop it.
 
 The pause lasts until the Pi restarts. If you do not reboot it, run the same command with `start` afterwards. In WSL:
 
