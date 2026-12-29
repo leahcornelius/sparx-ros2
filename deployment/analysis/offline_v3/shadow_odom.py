@@ -5,6 +5,7 @@ RF2O child. Never /odom, a transform or a velocity. The live mode publishes on t
 the owner's approval each time. shadow_lab.py runs the same node on isolated domain 71.
 """
 import argparse
+from array import array
 import csv
 from datetime import datetime, timezone
 import os
@@ -44,9 +45,9 @@ class Shadow(Node):
         self.tf, self.rot = Buffer(), None
         self.child = self.error = self.seen = None
         self.last_out = time.monotonic()
-        self.relayed = []
-        self.latency = []
-        self.answered = set()
+        # A session can last hours, so nothing here may keep an object for every sweep.
+        self.relayed, self.unanswered = 0, {}
+        self.latency = array('d')
         self.first_scan = None
         self.out = out
         self.file = (out/'poses.csv').open('x', newline='')
@@ -121,7 +122,8 @@ class Shadow(Node):
     def send(self):
         scan = self.pacer.next(time.monotonic())
         if scan:
-            self.relayed.append(scan[0])
+            self.unanswered[scan[0]] = self.relayed
+            self.relayed += 1
             self.relay.publish(scan[1])
 
     def on_laser(self, msg):
@@ -129,7 +131,7 @@ class Shadow(Node):
         ns = stamp_ns(msg.header)
         pose = p.x, p.y, 2*np.arctan2(q.z, q.w)
         self.pose_in[ns] = pose
-        self.answered.add(ns)
+        self.unanswered.pop(ns, None)
         self.pacer.answered(ns)
         self.send()
         self.core.laser(ns, pose)
@@ -194,8 +196,8 @@ class Shadow(Node):
         self.file.close()
         c = self.core
         save(self.out/'shadow.json', dict(
-            error=self.error, counts=c.count, relayed=len(self.relayed), scans_dropped=self.pacer.dropped,
-            unanswered_scans=[(i, ns) for i, ns in enumerate(self.relayed) if ns not in self.answered], epochs=c.epoch, late_imu_ns=c.late,
+            error=self.error, counts=c.count, relayed=self.relayed, scans_dropped=self.pacer.dropped,
+            unanswered_scans=[(i, ns) for ns, i in self.unanswered.items()], epochs=c.epoch, late_imu_ns=c.late,
             origin_ns=c.origin, first_scan_ns=self.first_scan, poses=len(self.latency), bias_events=[list(map(float, e)) for e in c.f.events],
             after_scan_ms_p50_p99_max=np.percentile(self.latency, [50, 99, 100]).tolist() if self.latency else None))
 
