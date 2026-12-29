@@ -52,6 +52,7 @@ CONFIG = DATA/'analysis/v3-slam/precision.yaml'
 SLAM = Path('/opt/ros/jazzy/lib/slam_toolbox/sync_slam_toolbox_node')
 PREFIX = '/sparx/fusion'
 MAX_TURN = 20.  # deg/s
+REDRAW = 3.  # s between drawings of the whole map. Every second cost over a third of the map builder's work after 70 minutes
 # RF2O takes sweeps best effort. Sent whole between programs on this PC, every one was lost in rehearsal and RF2O
 # never answered. Small packets arrive. Added to the shell's settings, which otherwise stay as they are.
 PACKETS = ('<CycloneDDS><Domain><General><MaxMessageSize>1400B</MaxMessageSize><FragmentSize>1152B</FragmentSize>'
@@ -294,7 +295,7 @@ class LiveMap(Shadow):
         if params.get('map_file_name') or params['mode'] != 'mapping':
             raise ValueError('Only a fresh map is supported')
         params.update(use_sim_time=False, use_lifecycle_manager=False, enable_interactive_mode=False, base_frame=BASE,
-                      odom_frame='odom', map_frame='map', restamp_tf=True, scan_topic=PREFIX+'/scan_map')
+                      odom_frame='odom', map_frame='map', restamp_tf=True, scan_topic=PREFIX+'/scan_map', map_update_interval=REDRAW)
         if self.begin:
             params.update(map_file_name=str(self.begin/'map'), map_start_pose=list(self.place))
         # Restamped, or map to odom goes stale while turning sweeps are left out and Studio hides the map.
