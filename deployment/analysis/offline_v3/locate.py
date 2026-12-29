@@ -37,6 +37,7 @@ class Finder:
         self.res, self.o = res, np.array(origin[:2], float)-pad*res
         self.free = np.argwhere((g >= 0) & (g <= 25))[:, ::-1]
         self.dist = distance_transform_edt(g < 65)*res
+        self.known = g >= 0
 
     def far(self, p):
         """Distance from each point to the nearest wall cell, between cells as well as on them."""

@@ -251,7 +251,7 @@ def saver(tmp_path, monkeypatch):
         return asked[-1]
     n = SimpleNamespace(out=tmp_path, grid=SimpleNamespace(info=info, data=np.zeros(12, np.int8)), saves=0, saving=None, good=None,
                         ending=False, said=True, due=0, place=(0., 0., 0.), space=SimpleNamespace(free=1e12), error=None,
-                        slam=SimpleNamespace(poll=lambda: None), grids=1, used=1, skipped=0, last=(0., 0., 0.), correction=(0., 0., 0.),
+                        slam=SimpleNamespace(poll=lambda: None), grids=1, used=1, skipped=0, leaned=0, last=(0., 0., 0.), correction=(0., 0., 0.),
                         store=SimpleNamespace(call_async=call, remove_pending_request=lambda a: None))
     for name in ('where', 'summary', 'begin_save', 'tend_save', 'autosave', 'wait_save', 'finish_save', 'keep_last'):
         setattr(n, name, getattr(m.LiveMap, name).__get__(n))

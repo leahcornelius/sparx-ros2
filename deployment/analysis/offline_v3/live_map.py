@@ -27,6 +27,7 @@ import time
 import zipfile
 from types import SimpleNamespace
 
+from diagnostic_msgs.msg import DiagnosticStatus
 from geometry_msgs.msg import TransformStamped
 from lifecycle_msgs.msg import Transition
 from lifecycle_msgs.srv import ChangeState
@@ -42,9 +43,10 @@ from tf2_msgs.msg import TFMessage
 from slam_toolbox.srv import SerializePoseGraph
 import yaml
 
-from experiment import save, stamp_ns
+from experiment import rotate, save, stamp_ns
 from field import FLOOR, Space, free
 from shadow_odom import BASE, RELIABLE, Shadow
+from tilt import LEAN, LIFTED, Tilt, agrees, join, onto
 
 HERE = Path(__file__).resolve().parent
 DATA = Path.home()/'sparx-data'
@@ -61,6 +63,7 @@ PART = 600.  # s, length of one part of a recording with no time limit
 SAVE_EVERY = 120.  # s between saves of the map while it runs. Longer when the map is so big that saving takes a while
 SAVE_ROOM = 512*1024**2  # bytes free, below which the map is only saved at the end
 SAVED = ('map.npz', 'map.pgm', 'map.yaml', 'studio.zip', 'map.png', 'map.json', 'map.data', 'map.posegraph')
+MOVED = 'SparX was moved, so the map is paused. Stand them where the map is finished and keep them still'
 OTHERS = re.compile('slam_toolbox|cartographer|rtabmap|rf2o|laserodometry|sparx_fusion')
 
 
@@ -171,6 +174,9 @@ class LiveMap(Shadow):
         self.grid, self.grids, self.used, self.skipped, self.correction, self.last = None, 0, 0, 0, None, None
         self.foreign = set()
         self.recent = deque(maxlen=20)
+        # Where SparX is after leaning over: ok, leaning, or lost until they are found on the map again.
+        self.tilt, self.state, self.leaned, self.shift = Tilt(), 'ok', 0, (0., 0., 0.)
+        self.search = None
         self.motion = self.create_publisher(TFMessage, '/tf', 100)
         self.mapper = self.create_publisher(LaserScan, PREFIX+'/scan_map', RELIABLE)
         self.create_subscription(TFMessage, '/tf', self.on_motion, 200)
@@ -219,7 +225,7 @@ class LiveMap(Shadow):
             return [float(v) for v in (x+np.cos(a)*px-np.sin(a)*py, y+np.sin(a)*px+np.cos(a)*py, np.degrees(a+b))]
 
     def summary(self, finished=False):
-        return dict(error=self.error, grids=self.grids, sweeps_mapped=self.used, sweeps_left_out_turning=self.skipped,
+        return dict(error=self.error, grids=self.grids, sweeps_mapped=self.used, sweeps_left_out_turning=self.skipped, sweeps_left_out_leaning=self.leaned,
                     end_on_map_m_deg=self.where(), max_turn_deg_s=MAX_TURN, finished=finished,
                     saved_utc=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
 
@@ -331,6 +337,9 @@ class LiveMap(Shadow):
 
     def on_imu(self, msg):
         super().on_imu(msg)
+        if self.rot is not None:
+            w, a = msg.angular_velocity, msg.linear_acceleration
+            self.tilt.imu(stamp_ns(msg.header), *rotate(self.rot, np.array([[w.x, w.y, w.z], [a.x, a.y, a.z]])))
         w = msg.angular_velocity
         self.turning.append((stamp_ns(msg.header), np.degrees(np.sqrt(w.x**2+w.y**2+w.z**2))))
 
@@ -354,7 +363,74 @@ class LiveMap(Shadow):
         self.grid = msg
         self.grids += 1
 
+    def view(self, scans):
+        import locate
+        return locate.points(scans, self.tf.lookup_transform(BASE, scans[0].header.frame_id, Time()))
+
+    def chart(self):
+        import locate
+        i = self.grid.info
+        return locate.Finder(np.asarray(self.grid.data, np.int8).reshape(i.height, i.width), i.resolution,
+                             (i.origin.position.x, i.origin.position.y))
+
+    def lose(self, why):
+        if self.state != 'lost':
+            print('LOST', why, flush=True)
+        self.state, self.search = 'lost', None
+
+    def upright(self, ns, scan):
+        """Whether this sweep may go on the map. Leaning sweeps never do. If SparX may have been moved they are found first."""
+        lean = self.tilt.worst(ns)
+        if lean is not None and lean > LEAN:
+            if lean > LIFTED:
+                self.lose('SparX was picked up or tipped')
+            elif self.state == 'ok':
+                self.state = 'leaning'
+        elif self.state == 'leaning':
+            fits = agrees(self.chart(), self.view([scan]), np.array([*self.where()[:2], np.radians(self.where()[2])])) \
+                if self.grid is not None and self.where() else None
+            if fits is False:
+                self.lose('SparX leaned over and the map no longer fits')
+            else:
+                self.state = 'ok'
+        elif self.state == 'lost':
+            self.look(ns)
+        self.leaned += self.state != 'ok'
+        return self.state == 'ok'
+
+    def look(self, ns):
+        """Find SparX on the map being made, once they stand still. It takes seconds, so it runs beside the tracking."""
+        if self.grid is None or not self.last or not self.correction:
+            return
+        if self.tilt.still(ns) < 2.5:
+            self.search = None
+        elif self.search is None and len(self.recent) == 20:
+            box, views, chart = {}, list(self.recent), self.chart()
+
+            def work():
+                try:
+                    box.update(chart.find(self.view(views)))
+                except (ValueError, IndexError) as e:
+                    box.update(sure=False, why=str(e))
+            t = threading.Thread(target=work, daemon=True)
+            t.start()
+            self.search = t, box, ns
+        elif self.search and not self.search[0].is_alive():
+            _, box, began = self.search
+            if box['sure']:
+                self.shift = join(onto(self.correction, self.last, box['pose']), self.shift)
+                self.state, self.search = 'ok', None
+                print(f"PLACED {box['pose'][0]:.2f} m, {box['pose'][1]:.2f} m. {box['fit']:.0%} of the laser view fits", flush=True)
+            elif ns-began > 5e9:
+                self.search = None
+
+    def report(self, stamp, level, message, **values):
+        if self.state == 'lost':
+            level, message = DiagnosticStatus.ERROR, MOVED
+        super().report(stamp, level, message, place=self.state, **values)
+
     def publish(self, o):
+        o = o._replace(pose=np.array(join(self.shift, o.pose)))
         super().publish(o)
         scan = self.scans.pop(o.stamp, None)
         if scan is None or not self.active or not (o.calibrated or self.last):
@@ -366,7 +442,9 @@ class LiveMap(Shadow):
         t.transform.rotation.z, t.transform.rotation.w = float(np.sin(yaw/2)), float(np.cos(yaw/2))
         self.motion.publish(TFMessage(transforms=[t]))
         rate = [w for ns, w in self.turning if o.stamp-50_000_000 <= ns <= o.stamp+100_000_000]
-        if rate and np.median(rate) < MAX_TURN:
+        if not self.upright(o.stamp, scan):
+            pass
+        elif rate and np.median(rate) < MAX_TURN:
             self.mapper.publish(scan)
             self.used += 1
         else:
@@ -712,7 +790,7 @@ def run_live(a):
             voice.say('The map is live. Drive slowly when it is clear.')
             print('\nWhen you are done: park, let go, disarm, then press Enter here.\n', flush=True)
             warned = lost = False
-            recording, parts, trouble = 'on', 0, None
+            recording, parts, trouble, moved = 'on', 0, None, False
             keys = sys.stdin.isatty()
             while True:
                 left = begun+a.minutes*60-time.monotonic() if a.minutes else np.inf
@@ -724,6 +802,10 @@ def run_live(a):
                     progress('live', elapsed=elapsed(), recording=recording, reason=trouble)
                     voice.say('The live map stopped. Stop driving.')
                     print('\n'.join(mapper.lines[-5:]), flush=True)
+                if not lost and moved != (len(mapper.said('LOST')) > len(mapper.said('PLACED'))):
+                    moved = not moved
+                    progress('live', elapsed=elapsed(), recording=recording, reason=MOVED if moved else trouble)
+                    voice.say(MOVED if moved else 'Found SparX again. The map carries on.')
                 if recording == 'on' and rec.p.poll() is not None:
                     full = bool(rec.said('LOW DISK'))
                     if a.minutes and not full:
@@ -741,7 +823,7 @@ def run_live(a):
                     break
                 if time.monotonic()-shown >= 30:
                     shown = time.monotonic()
-                    progress('live', elapsed=elapsed(), recording=recording, reason=trouble)
+                    progress('live', elapsed=elapsed(), recording=recording, reason=MOVED if moved else trouble)
                 time.sleep(.2)
             (session/'finishing').touch()  # No new part from here
             saving = True

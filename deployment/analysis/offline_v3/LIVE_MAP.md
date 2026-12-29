@@ -88,6 +88,20 @@ Tried once, 28 December 2026: Corridor01 onto Room02, saved as `RoomCorridor01`,
 
 The room door was closed when Room02 was made (owner confirmed), so `RoomCorridor01` has a wall across the doorway. **Use `RoomCorridor02`:** the room part was rebuilt with `keep_graph.py --hide`, ignoring laser hits on the closed door (5% of readings), then joined again. The doorway is clear and about 65 cm wide on the map, and SparX is still found from 11 of 11 views. Clear on the map does not mean drivable: SparX tips on that threshold.
 
+## Leaning over and being picked up
+
+The camera's IMU says how far SparX leans ([tilt.py](tilt.py)). Tracking always carries on. The map does not:
+
+| What happens | What the map does |
+|---|---|
+| Leans over 4 degrees, such as on a door bump | Leaves those sweeps out, then checks that the next one still fits before carrying on |
+| Over 12 degrees, or it no longer fits | Pauses and says `LOST`. Studio shows why and navigation stops |
+| Stood still for 2.5 s where the map is finished | Finds SparX, moves the tracking there and says `PLACED`. The map is left as it was |
+
+`map.json` counts the sweeps left out. If SparX cannot be found the map stays paused, and can still be saved.
+Being lifted and put down perfectly level is not noticed. To make an old map again without its leaning sweeps:
+`python3 live_map.py lab BAG NEW_FOLDER`. It takes as long as the drive did.
+
 ## Limits
 
 - `--from` worked live at three parked spots on 28 December, 18:27 to 18:31 UTC, with 98 to 100% of the view matching. The first look read about 6 cm off at the start mark, and the settled position about 2 cm. Use the settled one. The Drive01 figures above had any constant offset removed, so they show repeatability, not true error. Furniture that moved, or a corridor that looks the same along its length, will make finding SparX harder.
