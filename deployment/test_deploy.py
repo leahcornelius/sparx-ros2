@@ -41,6 +41,16 @@ class Tests(unittest.TestCase):
         self.assertFalse(monitor.stale(0, 60, 74))
         self.assertTrue(monitor.stale(0, 60, 76))
 
+    def test_health_survives_systemd_not_answering(self):
+        for error in (OSError(), monitor.subprocess.CalledProcessError(1, "systemctl"),
+                      monitor.subprocess.TimeoutExpired("systemctl", 4)):
+            with patch("monitor.subprocess.run", side_effect=error):
+                self.assertEqual(monitor.service_state("guard"), {})
+        with patch("monitor.subprocess.run") as run:
+            run.return_value.stdout = "SubState=running\nNRestarts=2\n"
+            self.assertEqual(monitor.service_state("guard"),
+                             dict(SubState="running", NRestarts="2"))
+
     def test_services(self):
         for host in install.HOSTS.values():
             for role in (*host.services, "health"):

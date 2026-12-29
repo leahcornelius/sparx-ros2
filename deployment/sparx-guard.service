@@ -4,6 +4,8 @@ Conflicts=sparx-base.service
 After=network-online.target sparx-base.service
 Wants=network-online.target
 ConditionPathExists=/etc/sparx-guard/enable.json
+# Keep trying. The network address or the serial adapter may come back later.
+StartLimitIntervalSec=0
 
 [Service]
 User=sparx-guard
@@ -13,7 +15,11 @@ ExecStartPre=+/usr/bin/python3 -I -B /opt/sparx-guard/pi_guard/port.py
 ExecStart=/usr/bin/python3 -m pi_guard.service
 StateDirectory=sparx-guard
 StateDirectoryMode=0700
-Restart=no
+# A restarted guard is disarmed with no owner. Driving needs a new claim and arm.
+Restart=always
+RestartSec=5
+# Except when the software stop could not be saved: a restart would forget it.
+RestartPreventExitStatus=3
 TimeoutStopSec=10
 UMask=0077
 NoNewPrivileges=true

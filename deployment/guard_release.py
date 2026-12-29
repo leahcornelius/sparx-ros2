@@ -46,6 +46,9 @@ STARTED = "ESP32 startup verified: disarmed and neutral."
 STOPPED = "Shutdown: disarmed and neutral"
 CYCLES = 5
 STOP_LIMIT = 10  # Seconds. The old shutdown fault took 90.
+# Ubuntu installs updates by itself, then needrestart restarts the services that
+# use an updated library. This keeps the guard off that list.
+NEEDRESTART = "$nrconf{override_rc}{qr(^sparx-guard\\.service$)} = 0;\n"
 OWNER = 0
 
 # service.py from every release before b8e6472. All of them can confuse a late
@@ -191,6 +194,7 @@ class Pi:
         self.limits = root / "etc/sparx-guard/limits.json"
         self.tty = root / TTY.lstrip("/")
         self.lock = root / "run/lock/sparx-guard-release.lock"
+        self.needrestart = root / "etc/needrestart/conf.d/sparx-guard.conf"
 
     # Reading state
 
@@ -299,6 +303,26 @@ class Pi:
         return output("journalctl", "--no-pager", "-o", "cat",
                       "_SYSTEMD_INVOCATION_ID=" + invocation).splitlines()
 
+    # needrestart
+
+    def may_be_restarted(self):
+        """True if this Pi runs needrestart without the override for the guard."""
+        path = self.needrestart
+        return path.parent.is_dir() and not (
+            path.is_file() and path.read_text() == NEEDRESTART
+            and not self.unsafe(path))
+
+    def keep_running(self):
+        if not self.may_be_restarted():
+            return
+        temp = self.needrestart.with_name(self.needrestart.name + ".new")
+        temp.write_text(NEEDRESTART)
+        temp.chmod(0o644)
+        flush(temp)
+        temp.replace(self.needrestart)
+        flush(self.needrestart.parent)
+        print(f"Updates will no longer restart the guard: wrote {self.needrestart}")
+
     # check
 
     def check(self, release):
@@ -311,6 +335,9 @@ class Pi:
         problems = self.differences(release)
         if state["NeedDaemonReload"] == "yes":
             problems.append("systemd has not loaded the current service file")
+        if self.may_be_restarted():
+            problems.append(f"Automatic updates can restart the guard. {self.needrestart} "
+                            "is missing or wrong. Run install again")
         if not problems:
             print(f"PASS: installed guard matches {release.commit}")
         try:
@@ -356,7 +383,8 @@ class Pi:
         files = release.load(folder)
         self.require_stopped()
         if not self.differences(release):
-            print("Already installed. Nothing was changed.")
+            self.keep_running()
+            print("Already installed. The guard was not changed.")
             return
         known = any(not self.differences(good) for good, _ in self.known_good().values())
         need(known or replace_unverified,
@@ -364,6 +392,7 @@ class Pi:
              "no way back to it. Test it first. To replace it anyway, add --replace-unverified")
         self.keep_limits(files, without_limits)
         self.put(release, files)
+        self.keep_running()
         print(f"Installed {release.commit}. The guard is stopped.")
 
     def rollback(self, commit, without_limits=False):
@@ -374,10 +403,12 @@ class Pi:
         release, files = good[matches[0]]
         self.require_stopped()
         if not self.differences(release):
-            print("Already installed. Nothing was changed.")
+            self.keep_running()
+            print("Already installed. The guard was not changed.")
             return
         self.keep_limits(files, without_limits)
         self.put(release, files)
+        self.keep_running()
         print(f"Rolled back to {release.commit}. The guard is stopped.")
 
     def put(self, release, files):

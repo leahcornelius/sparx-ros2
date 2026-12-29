@@ -67,6 +67,18 @@ def stale(start, last, now):
     return now - (last if last is not None else start) > (15 if last is not None else 60)
 
 
+def service_state(name):
+    """What systemd says about a service. Empty while systemd cannot answer."""
+    try:
+        state = subprocess.run(
+            ["systemctl", "show", "sparx-" + name + ".service",
+             "-p", "ActiveState,SubState,Result,NRestarts"],
+            capture_output=True, text=True, timeout=4, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return {}  # It reloads itself during updates.
+    return dict(line.split("=", 1) for line in state.stdout.splitlines())
+
+
 def main(role):
     import rclpy
     from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
@@ -102,11 +114,7 @@ def main(role):
         while rclpy.ok():
             items = []
             for name in roles:
-                state = subprocess.run(
-                    ["systemctl", "show", "sparx-" + name + ".service",
-                     "-p", "ActiveState,SubState,Result,NRestarts"],
-                    capture_output=True, text=True, timeout=4, check=True)
-                fields = dict(line.split("=", 1) for line in state.stdout.splitlines())
+                fields = service_state(name)
                 error = problem(name)
                 running = fields.get("SubState") == "running"
                 items.append((name + "/systemd", DiagnosticStatus.ERROR if error or

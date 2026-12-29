@@ -133,6 +133,17 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     writer.close()
 
+    async def test_unsaved_stop_has_its_own_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            guard = service.Guard(Peer(), Path(tmp) / "state")
+            guard.failed_storage = True
+            stop = asyncio.Event()
+            stop.set()
+            with patch.object(service, "serve", return_value=None), self.assertRaisesRegex(
+                service.StopNotSaved, "could not be saved"
+            ):
+                await service.run_guard(guard, Path(tmp), "127.0.0.1", 0, stop)
+
     async def test_unconfirmed_shutdown_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             peer = Peer()

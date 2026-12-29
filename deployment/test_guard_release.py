@@ -474,6 +474,34 @@ class OnPi(Base):
         self.set(**running)
         self.assertEqual(quiet(self.pi.check, self.old.release).count("PASS"), 3)
 
+    def test_updates_are_told_to_leave_the_guard_running(self):
+        self.set(pid=50, state="active")
+        quiet(self.pi.check, self.old.release)  # No needrestart, nothing to require.
+        self.pi.needrestart.parent.mkdir(parents=True)
+        self.refused("Automatic updates can restart", self.pi.check, self.old.release)
+        self.set(pid=0, state="inactive")
+        self.assertIn("wrote", quiet(self.pi.install, self.old.release, self.old.folder))
+        self.assertEqual(self.pi.needrestart.read_text(), gr.NEEDRESTART)
+        self.assertNotIn("wrote", quiet(self.pi.install, self.old.release, self.old.folder))
+        self.set(pid=50, state="active")
+        self.assertEqual(quiet(self.pi.check, self.old.release).count("PASS"), 3)
+        self.pi.needrestart.write_text("# edited\n")
+        self.refused("Automatic updates can restart", self.pi.check, self.old.release)
+        # Rollback repairs it too, even with nothing else to roll back.
+        self.set(pid=0, state="inactive")
+        self.pass_test()
+        self.pi.needrestart.write_text("# edited\n")
+        self.assertIn("wrote", quiet(self.pi.rollback, self.old.commit))
+        self.assertEqual(self.pi.needrestart.read_text(), gr.NEEDRESTART)
+
+    def test_the_needrestart_override_matches_only_the_guard(self):
+        script = ("my %nrconf; eval $ARGV[0]; die $@ if $@; my @k = keys %{$nrconf{override_rc}};"
+                  "for my $u (@ARGV[1..$#ARGV]) { print((grep { $u =~ /$_/ } @k) ? 1 : 0) }")
+        units = [gr.GUARD, "sparx-guard-firewall.service", "sparx-health.service"]
+        result = subprocess.run(["perl", "-e", script, gr.NEEDRESTART, *units], check=True,
+                                capture_output=True, text=True)
+        self.assertEqual(result.stdout, "100")
+
     def test_check_reports_every_difference(self):
         self.set(pid=50, state="active")
         (self.pi.code / "extra.py").write_text("")
