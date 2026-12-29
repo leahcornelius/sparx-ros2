@@ -16,6 +16,8 @@ Use `battery` in place of `psu` when that is the supply. It runs for up to 10 mi
 2. "The map is live." Go to Studio's Mission Control, claim, arm and drive slowly.
 3. When done, park, let go and disarm. Then press Enter in the PowerShell window, and keep hands off for eight seconds.
 
+**No time limit:** put `0` after the supply, as in `map.sh Corridor01 psu 0`. It runs until you press Enter. Ctrl+C or closing the window also ends it and saves the map. See "Long sessions" below.
+
 Do not press Start mapping in Studio. This command is the map builder, and Studio shows it as "External".
 
 ## Continue a saved map, or see if SparX can find himself
@@ -25,6 +27,16 @@ wsl.exe -d Ubuntu-24.04 -- bash -ic "~/sparx-ab/deployment/analysis/offline_v3/m
 ```
 
 `--from` takes `last` or a map's name, such as `Room02`. Put SparX anywhere on that map and keep still. `locate.py` compares the laser view with every free spot and heading, prints where they are, then mapping carries on from there. If the view fits badly, or two places fit about equally, it stops instead of guessing. The result is a new map. The original is never changed.
+
+## Long sessions
+
+- **The recording is split into parts of 10 minutes.** The first folder has the usual name, later ones end in `-part02` and so on. Each part gets the usual checks while recording carries on, and one that fails does not affect the others or the map. If you finish just after a new part starts, it waits up to 33 seconds so that the part is long enough to pass.
+- **The map is saved every 2 minutes**, less often if it is so large that saving takes over 4 seconds. If the tool is killed, use `--from` with the map's name to continue from its last save. The files in `node/` are then links to that save, so copy or move the whole folder.
+- **Under 2 GiB free**, on this PC's Windows drive or in WSL, the recording stops and says so. The map carries on.
+- If the command itself is killed, the map and recording programs notice, save and stop.
+- Keep the PC awake. If Windows sleeps, the session stops with it.
+
+`map.sh features` tells Studio what this version can do. `PROGRESS {...}` lines are for Studio too.
 
 ## What it saves
 
