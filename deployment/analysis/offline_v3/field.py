@@ -6,6 +6,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 import shutil
+import threading
 import time
 
 import numpy as np
@@ -21,7 +22,29 @@ from metrics import held_maps, read_csv
 ROOT = Path.home()/'sparx-data'
 TYPES = {IMU: (Imu,'sensor_msgs/msg/Imu'), '/scan': (LaserScan,'sensor_msgs/msg/LaserScan'),
          '/tf_static': (TFMessage,'tf2_msgs/msg/TFMessage')}
+FLOOR = 2*1024**3  # bytes free, below which nothing is recorded
 TRIALS = ['parked','cw','ccw','straight','loop','creep','startup','hand','drive']
+
+
+def free(path):
+    """Bytes free. WSL's own disk is a file that grows on the Windows drive, so the space left there counts too."""
+    windows=Path('/mnt/c')
+    return min(shutil.disk_usage(p).free for p in (path,windows) if p==path or windows.is_mount())
+
+
+class Space:
+    """Free space, looked up in the background. A slow drive must not hold up recording."""
+    def __init__(self,path,every=5.):
+        self.path,self.every,self.free=path,every,free(path)
+        threading.Thread(target=self.watch,daemon=True).start()
+
+    def watch(self):
+        while True:
+            time.sleep(self.every)
+            try:
+                self.free=free(self.path)
+            except OSError:
+                pass
 
 
 def offline():
@@ -114,6 +137,32 @@ class Arrivals:
             f.close()
 
 
+class Part:
+    """One folder of a recording, with its own bag, arrivals and delivery report.
+
+    A later part starts from the last sample of the one before, so a gap or silence across the join still counts.
+    """
+    def __init__(self,session,start,before=None):
+        self.session,self.start,self.ready=session,start,None
+        self.w=writer(session/'bag')
+        self.counts=dict.fromkeys(TYPES,0)
+        self.monitor=Delivery()
+        self.arrivals=Arrivals(session)
+        if before is not None:
+            shift=start-before.start
+            self.ready=start
+            self.monitor.last={k:(t-shift,h) for k,(t,h) in before.monitor.last.items()}
+            self.monitor.peak={k:dict(arrival_ms=0.,header_ms=0.) for k in self.monitor.last}
+
+    def close(self):
+        m=self.monitor
+        self.w.close()
+        self.arrivals.close()
+        save(self.session/'counts.json',self.counts)
+        save(self.session/'delivery.json',dict(reliability='RELIABLE',peak=m.peak,
+            events=m.events,silence_failed=m.failed,stale_at_end=sorted(m.stale)))
+
+
 def capture(args):
     if not (args.live42 and os.getenv('ROS_DOMAIN_ID')=='42' and os.getenv('ROS_AUTOMATIC_DISCOVERY_RANGE')=='SUBNET'
             and os.getenv('RMW_IMPLEMENTATION')=='rmw_cyclonedds_cpp'):
@@ -137,29 +186,35 @@ def capture(args):
     print('Next: bash field.bash analyze',session/'bag',args.trial)
 
 
-def collect(session,seconds,domain,stop=None):
-    """Passive subscriptions only. Callers must check the environment for their domain first."""
+def collect(session,seconds,domain,stop=None,split=None,another=None):
+    """Passive subscriptions only. Callers must check the environment for their domain first.
+
+    With split, every that many seconds another() gives the folder for the next part, or None to stay in this one. The
+    same subscriptions carry on, so each sample goes into one part. Returns the start, length and monitor of the last part.
+    """
     rclpy.init(args=[],domain_id=domain)
     node = rclpy.create_node('sparx_field_'+str(os.getpid()),enable_rosout=False,
                              start_parameter_services=False)
-    w = writer(session/'bag')
-    counts = dict.fromkeys(TYPES,0)
-    monitor=Delivery()
-    arrivals=Arrivals(session)
     subs={}
     start = time.monotonic()
+    part=Part(session,start)
+    mountings=[]  # The mountings are sent once, so each later part gets a copy.
     ready = None
     def receive(raw, info, topic):
         mono=time.monotonic_ns()
         now=mono*1e-9
         receipt=time.time_ns()
-        w.write(topic,raw,receipt)
-        counts[topic]+=1
-        if topic!='/tf_static':
+        part.w.write(topic,raw,receipt)
+        part.counts[topic]+=1
+        monitor=part.monitor
+        if topic=='/tf_static':
+            if raw not in mountings:
+                mountings.append(raw)
+        else:
             msg=deserialize_message(raw,TYPES[topic][0])
             stamp=stamp_ns(msg.header)
-            arrivals.sample(topic,mono,receipt,stamp,info)
-            monitor.sample(topic,now-start,stamp)
+            part.arrivals.sample(topic,mono,receipt,stamp,info)
+            monitor.sample(topic,now-part.start,stamp)
             if topic=='/scan':
                 duration=(len(msg.ranges)-1)*msg.time_increment
                 if not 0<duration<=.120:
@@ -177,31 +232,37 @@ def collect(session,seconds,domain,stop=None):
         last = -1
         while rclpy.ok():
             rclpy.spin_once(node,timeout_sec=.02)
-            arrivals.spin(subs)
+            part.arrivals.spin(subs)
             now = time.monotonic()
+            counts = part.counts
             if ready is None:
                 if counts[IMU]>=150 and counts['/scan']>=8 and counts['/tf_static']:
-                    ready=now
+                    ready=part.ready=now
                     print('Streams present. Timer begins. Keep still for the first 15 seconds.',flush=True)
                 elif now-start>15:
                     raise RuntimeError(f'Missing streams {counts}')
             if ready is not None:
-                monitor.check(now-start)
+                part.monitor.check(now-part.start)
                 elapsed=int(now-ready)
                 if elapsed!=last and elapsed%5==0:
                     print(elapsed,'s',counts,flush=True)
                 last=elapsed
                 if elapsed>=seconds or (stop is not None and stop()):
                     break
+                folder=another() if split and now-part.ready>=split else None
+                if folder is not None:
+                    old,part=part,Part(folder,time.monotonic(),part)
+                    for raw in mountings:
+                        part.w.write('/tf_static',raw,time.time_ns())
+                        part.counts['/tf_static']+=1
+                    old.close()
     finally:
-        w.close()
-        arrivals.close()
-        node.destroy_node()
-        rclpy.try_shutdown()
-        save(session/'counts.json',counts)
-        save(session/'delivery.json',dict(reliability='RELIABLE',peak=monitor.peak,
-            events=monitor.events,silence_failed=monitor.failed,stale_at_end=sorted(monitor.stale)))
-    return ready,0 if ready is None else time.monotonic()-ready,monitor
+        try:
+            part.close()
+        finally:
+            node.destroy_node()
+            rclpy.try_shutdown()
+    return part.ready,0 if part.ready is None else time.monotonic()-part.ready,part.monitor
 
 
 def inspect(bag,out):
