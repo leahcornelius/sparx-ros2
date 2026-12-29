@@ -48,6 +48,8 @@ wsl.exe -d Ubuntu-24.04 -- bash -ic "~/sparx-ab/deployment/analysis/offline_v3/m
 
 To rebuild both maps from the recording later: `source offline_env.bash`, then `python3 -B map_run.py BAG NEW_FOLDER`.
 
+**Kept saves, for Studio:** when `node/keep` appears, the tool saves the map and also keeps that save in `node/keeps`, with `node/kept` pointing at the newest one. If Studio leaves `node/dropped`, the driving after that save was not wanted, and `--from` goes on from the kept save. Without a whole kept save it goes on from the whole map.
+
 ## How it works
 
 - `shadow_odom.py` fuses laser and gyro. `live_map.py` publishes the result as the odom to base_footprint transform and runs slam_toolbox on it.

@@ -116,12 +116,14 @@ def settle(path):
         os.close(fd)
 
 
-def store(folder, final):
+def store(folder, final, asked=False):
     """Finish one save of the map, in its own program so that tracking never waits for it.
 
     node/saves/0003 holds a whole save. node/current points at it, and node/map.posegraph and the rest go through
     current. Only that one link changes, and only after every file is on the disk, so a crash leaves the last good save
     in place. At the end the files move into node itself, which then looks as it always has.
+
+    A save that Studio asked for is also kept, in node/keeps, with node/kept pointing at the newest one.
     """
     node, about = folder.parent.parent, folder/'about.json'
     if about.exists():
@@ -140,6 +142,16 @@ def store(folder, final):
     for n in SAVED:
         if not (node/n).exists():
             point(node/n, Path('current')/n)
+    if asked:
+        mine = node/'keeps'/folder.name
+        mine.mkdir(parents=True)
+        for n in SAVED:
+            os.link(folder/n, mine/n)
+        settle(mine)
+        point(node/'kept', Path('keeps')/folder.name)
+        for old in mine.parent.iterdir():
+            if old != mine:
+                shutil.rmtree(old)
     settle(node)
     for old in folder.parent.iterdir():
         if old != folder:
@@ -211,7 +223,7 @@ class LiveMap(Shadow):
         mount = self.tf.lookup_transform(BASE, views[0].header.frame_id, Time())
         seen = locate.load(self.begin).find(locate.points(views, mount))
         self.place = tuple(seen['pose'])
-        save(self.out/'found.json', dict(map=str(self.begin), **seen))
+        save(self.out/'found.json', dict(map=str(home(self.begin)), **seen))
         x, y, a = self.place
         text = f"{x:.2f} m, {y:.2f} m, {np.degrees(a):.0f} degrees. {seen['fit']:.0%} of the laser view fits, next best place {seen['next_best']:.0%}"
         if not seen['sure']:
@@ -229,9 +241,12 @@ class LiveMap(Shadow):
                     end_on_map_m_deg=self.where(), max_turn_deg_s=MAX_TURN, finished=finished,
                     saved_utc=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
 
-    def begin_save(self, final=False):
+    def begin_save(self, final=False, keep=False):
         """Ask the map builder for its own file, needed to continue this map later. tend_save() does the rest."""
         self.saves += 1
+        if keep:  # Until this one is whole there is none, so that nobody goes on from an older one by mistake.
+            (self.out/'kept').unlink(missing_ok=True)
+            (self.out/'keep').unlink()
         folder, i = self.out/'saves'/f'{self.saves:04d}', self.grid.info
         folder.mkdir(parents=True)
         np.save(folder/'grid.npy', np.asarray(self.grid.data, np.int8).reshape(i.height, i.width))
@@ -239,7 +254,7 @@ class LiveMap(Shadow):
                                        start=self.place, end=self.where()))
         save(folder/'map.json', self.summary(final))
         answer = self.store.call_async(SerializePoseGraph.Request(filename=str(folder/'map')))
-        self.saving = SimpleNamespace(folder=folder, answer=answer, child=None, since=time.monotonic(), final=final)
+        self.saving = SimpleNamespace(folder=folder, answer=answer, child=None, since=time.monotonic(), final=final, keep=keep)
 
     def tend_save(self):
         """Move a save on by one step without waiting for anything. A failed save is dropped, the last good one stays."""
@@ -252,7 +267,7 @@ class LiveMap(Shadow):
                 self.due = time.monotonic()+max(setting('SAVE_EVERY', SAVE_EVERY), 30*took)
                 if s.answer.result().result == 0:
                     s.child = subprocess.Popen(['nice', sys.executable, '-B', __file__, 'store', str(s.folder),
-                                                *(['--final'] if s.final else [])], stdin=subprocess.DEVNULL)
+                                                *(['--final'] if s.final else []), *(['--keep'] if s.keep else [])], stdin=subprocess.DEVNULL)
                 else:
                     problem = 'the map builder could not write its file'
         elif s.child.poll() is not None:
@@ -273,13 +288,17 @@ class LiveMap(Shadow):
 
     def autosave(self):
         self.tend_save()
-        if self.saving is None and not self.ending and self.said and self.grid is not None and time.monotonic() >= self.due:
+        keep = (self.out/'keep').exists()
+        if self.saving is None and not self.ending and self.said and self.grid is not None and (keep or time.monotonic() >= self.due):
             graph = self.out/'map.posegraph'
             if self.space.free < SAVE_ROOM+(4*graph.stat().st_size if graph.exists() else 0):
                 print('NOT SAVED this time, the disk is almost full', flush=True)
                 self.due = time.monotonic()+600
+                if keep:
+                    (self.out/'kept').unlink(missing_ok=True)
+                    (self.out/'keep').unlink()
             else:
-                self.begin_save()
+                self.begin_save(keep=keep)
 
     def wait_save(self):
         while self.saving and (self.saving.child or self.slam.poll() is None):
@@ -290,6 +309,9 @@ class LiveMap(Shadow):
         """The last save, after any that is still under way."""
         self.ending = True
         self.wait_save()
+        if (self.out/'keep').exists():
+            self.begin_save(keep=True)
+            self.wait_save()
         self.begin_save(final=True)
         mine = self.saving.folder
         self.wait_save()
@@ -700,13 +722,29 @@ class Child:
         return self.p.returncode
 
 
+def home(folder):
+    """The map's own folder, also for a kept save of it."""
+    return folder.parent if folder.name == 'kept' else folder
+
+
+def wanted(node):
+    """What to go on from: the whole map, or the save that was asked for when the driving after it was not wanted.
+
+    Studio leaves node/dropped then. A node/keep that is still there was never answered, so an older kept save is not
+    the one that was asked for."""
+    kept = node/'kept'
+    if (node/'dropped').exists() and not (node/'keep').exists() and (kept/'map.posegraph').is_file():
+        return kept
+    return node
+
+
 def saved(name):
     """Folder of the newest saved map that can be continued, or the newest one with that name."""
     found = [p.parent for p in sorted((DATA/'live-maps').glob('*/node/map.posegraph'))
              if name == 'last' or p.parent.parent.name.split('-', 1)[1] == name]
     if not found:
         raise SystemExit(f'No saved map called {name} that can be continued')
-    return found[-1]
+    return wanted(found[-1])
 
 
 def progress(stage, **more):
@@ -750,7 +788,7 @@ def run_live(a):
         raise SystemExit('NOT READY\n'+'\n'.join(found))
     start = saved(a.start) if a.start else None
     if start:
-        print('Continuing', start.parent.name, 'as a new copy. The original is not changed.')
+        print('Continuing', home(start).parent.name, 'as a new copy. The original is not changed.')
     when = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     out = DATA/'live-maps'/f'{when}-{a.name}'
     session = DATA/'field'/f'{when}-{a.power}-drive'
@@ -990,11 +1028,12 @@ def main():
         h = sub.add_parser(name)
         h.add_argument('folder', type=Path)
         h.add_argument('--final', action='store_true')
+        h.add_argument('--keep', action='store_true')
     a = p.parse_args()
     if a.cmd == 'check':
         check(a.folder)
     elif a.cmd == 'store':
-        store(a.folder, a.final)
+        store(a.folder, a.final, a.keep)
     elif a.cmd == 'node':
         node(a.out, a.seconds, a.domain, a.start)
     elif a.cmd == 'record':

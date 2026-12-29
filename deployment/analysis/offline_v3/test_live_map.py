@@ -104,7 +104,7 @@ HERE = Path(m.__file__).parent
 
 def test_features_need_no_robot_and_no_ros():
     r = subprocess.run([HERE/'map.sh', 'features'], env={'PATH': '/usr/bin:/bin'}, capture_output=True, text=True)
-    assert r.returncode == 0 and json.loads(r.stdout) == {'open_ended': True, 'progress': 1} and r.stdout.count('\n') == 1
+    assert r.returncode == 0 and json.loads(r.stdout) == {'open_ended': True, 'progress': 1, 'keep': True} and r.stdout.count('\n') == 1
     assert subprocess.run([HERE/'map.sh', 'Room'], env={'PATH': '/usr/bin:/bin'}, capture_output=True).returncode == 2
 
 
@@ -162,9 +162,9 @@ def which(node):
 def test_a_crash_at_any_moment_of_a_save_leaves_a_whole_map(tmp_path, monkeypatch):
     """Stop the program at each change to the disk in turn. The map must be wholly the old save or wholly the new one."""
     real = {n: getattr(os, n) for n in ('replace', 'fsync', 'link', 'unlink', 'symlink', 'rmdir')}
-    for final in (False, True):
+    for final, asked in ((False, False), (True, False), (False, True)):
         for stop in range(1, 200):
-            node = tmp_path/f'{final}{stop}'
+            node = tmp_path/f'{final}{asked}{stop}'
             m.store(save_folder(node, 1), False)
             assert which(node) == 1 and (node/'map.posegraph').is_symlink()
             new, left = save_folder(node, 2), [stop]
@@ -179,7 +179,7 @@ def test_a_crash_at_any_moment_of_a_save_leaves_a_whole_map(tmp_path, monkeypatc
             for name in real:
                 monkeypatch.setattr(os, name, counted(name))
             try:
-                m.store(new, final)
+                m.store(new, final, asked)
                 done = True
             except KeyboardInterrupt:
                 done = False
@@ -187,6 +187,7 @@ def test_a_crash_at_any_moment_of_a_save_leaves_a_whole_map(tmp_path, monkeypatc
                 for name in real:
                     monkeypatch.setattr(os, name, real[name])
             assert which(node) in ((2,) if done else (1, 2))
+            assert (which(node/'kept') == 2) if (node/'kept').exists() else not (done and asked)
             if done:
                 break
         assert done and stop > 10
@@ -300,6 +301,58 @@ def test_the_last_save_is_a_plain_finished_map(tmp_path, monkeypatch):
     assert json.loads((tmp_path/'map.json').read_text())['finished']
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(m.SAVED)
     assert not any(p.is_symlink() for p in tmp_path.iterdir())
+
+
+def test_a_kept_save_is_what_a_map_goes_on_from_when_the_rest_is_dropped(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(m, 'DATA', tmp_path)
+    node = tmp_path/'live-maps/20261229T1Z-Room02/node'
+    node.mkdir(parents=True)
+    n, asked = saver(node, monkeypatch)
+    monkeypatch.setattr(m.rclpy, 'spin_once', lambda *a, **k: (setattr(asked[-1], 'ready', True), time.sleep(.02)))
+    n.due = np.inf
+    n.autosave()
+    assert not asked  # Nothing is due and nobody asked.
+    for graph in ('1', '3'):  # The stand-in counts in twos.
+        (node/'keep').touch()
+        n.autosave()
+        assert not (node/'keep').exists() and not (node/'kept').exists()  # None until the new one is whole.
+        n.wait_save()
+        assert (node/'kept/map.posegraph').read_text() == graph
+        n.due = np.inf
+    assert len(list((node/'keeps').iterdir())) == 1
+    n.finish_save()
+    n.keep_last()
+    assert (node/'map.posegraph').read_text() == '5' and (node/'kept/map.posegraph').read_text() == '3'
+    assert all((node/'kept'/f).stat().st_size for f in m.SAVED)
+    assert m.saved('Room02') == node
+    (node/'dropped').touch()
+    assert m.saved('Room02') == node/'kept' and m.home(node/'kept') == node == m.home(node)
+    (node/'keep').touch()  # Asked for and never answered, so the kept one is not the one meant.
+    assert m.saved('Room02') == node
+    (node/'keep').unlink()
+    (node/'kept').unlink()
+    assert m.saved('Room02') == node
+
+
+def test_a_save_asked_for_just_before_the_end_is_still_kept(tmp_path, monkeypatch):
+    n, asked = saver(tmp_path, monkeypatch)
+    monkeypatch.setattr(m.rclpy, 'spin_once', lambda *a, **k: (setattr(asked[-1], 'ready', True), time.sleep(.02)))
+    (tmp_path/'keep').touch()
+    n.finish_save()
+    assert (tmp_path/'kept/map.posegraph').read_text() == '1' and (tmp_path/'map.posegraph').read_text() == '3'
+
+
+def test_a_kept_save_that_fails_leaves_none(tmp_path, monkeypatch, capsys):
+    n, asked = saver(tmp_path, monkeypatch)
+    (tmp_path/'keep').touch()
+    n.autosave()
+    asked[-1].ready, asked[-1].code = True, 1
+    n.autosave()
+    n.due, n.space.free = np.inf, m.SAVE_ROOM/2
+    (tmp_path/'keep').touch()
+    n.autosave()
+    said = capsys.readouterr().out
+    assert said.count('NOT SAVED') == 2 and not (tmp_path/'kept').exists() and not (tmp_path/'keep').exists()
 
 
 def test_no_graph_still_leaves_the_picture(tmp_path, monkeypatch):
