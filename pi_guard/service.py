@@ -23,6 +23,11 @@ from .transport import serve, watchdog
 CONFIG = Path("/etc/sparx-guard")
 INTERLOCK = Path("/var/lib/sparx-guard/interlock.json")
 LEGACY_UNIT = Path("/etc/systemd/system/sparx-base.service")
+STOP_NOT_SAVED = 3  # Exit status. sparx-guard.service does not restart after it.
+
+
+class StopNotSaved(RuntimeError):
+    pass
 
 
 def require_legacy_mask():
@@ -274,8 +279,14 @@ async def run_guard(guard, folder, host, port, finished):
         if server is not None:
             await asyncio.wait_for(server.wait_closed(), timeout=4)
         if not confirmed:
-            raise RuntimeError("Shutdown " + problem)
+            # Only a failed Software stop sets failed_storage.
+            error = StopNotSaved if guard.failed_storage else RuntimeError
+            raise error("Shutdown " + problem)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except StopNotSaved as error:
+        log(str(error))
+        raise SystemExit(STOP_NOT_SAVED) from None

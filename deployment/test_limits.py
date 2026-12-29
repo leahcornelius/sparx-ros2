@@ -623,6 +623,11 @@ class Unit(unittest.TestCase):
         lines = (ROOT / "deployment/sparx-guard.service").read_text().splitlines()
         self.assertIn("Conflicts=sparx-base.service", lines)
         self.assertIn("TimeoutStopSec=10", lines)
+        # It keeps retrying, unless a restart would forget the software stop.
+        for line in ("Restart=always", "RestartSec=5",
+                     f"RestartPreventExitStatus={service.STOP_NOT_SAVED}"):
+            self.assertIn(line, lines)
+        self.assertLess(lines.index("StartLimitIntervalSec=0"), lines.index("[Service]"))
         # With an ordering, systemd finishes stopping the old service first.
         after = next(line for line in lines if line.startswith("After="))
         self.assertIn("sparx-base.service", after)

@@ -33,6 +33,14 @@ The 90-second shutdown fault seen during commissioning was fixed in code on 20 D
 
 The guard has changed since then, so the current version still needs its own five-stop test with Studio connected. Run it with `guard_release.py test`, following [the robot checks](ROBOT_CHECKS.md). Do not force a restart without verifying disarm. Use the same script to update an installed guard or to return to a known good version. The steps above are for a first installation.
 
+## Restarts and automatic updates
+
+systemd restarts the guard 5 seconds after it exits, with no retry limit. This covers a start before the Pi has its network address, and a serial adapter that is not there yet. A restarted guard is disarmed with no owner, and the software stop stays latched if it was latched. Driving needs a new claim and arm. `sudo systemctl stop sparx-guard.service` still keeps it stopped.
+
+One case stays down: the guard exits with status 3 when a Software stop could not be saved, because a restart would forget it. Isolate motor power and inspect the storage before starting it.
+
+Ubuntu installs updates by itself, and `needrestart` then restarts services. `guard_release.py install` and `rollback` write `/etc/needrestart/conf.d/sparx-guard.conf` to leave the guard out, and `check` reports it if missing. The guard keeps using the old library until it or the Pi restarts. Updates can still restart networking, which ends control until the operator claims and arms again.
+
 ## Restore
 
 Under power isolation, verify disarm, withdraw client access, stop and disable the guard and confirm the tty has no writer. Withdraw the enable marker and preserve guard latch state and journals. Restore original udev rules and ACL, unmask the legacy service and restore its saved unit and drop-ins if applicable. Reload udev and systemd, recheck effective YAML and verify the installed unit and file fingerprints against the backup. Keep the old base stopped until the owner reviews `arm_on_start=true`, confirms all velocity publishers are stopped and explicitly authorizes restart. Validate description, health, camera, lidar and mapper observations against the recorded baseline.

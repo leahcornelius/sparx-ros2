@@ -169,7 +169,13 @@ Keep holding the throttle until it finishes. It prints `NO RESULT` if the robot 
 
 ### 7. Long idle and reboots (audit 10)
 
-Latch the software stop and close Studio. In WSL:
+Latch the software stop and close Studio. Pause automatic updates on the Pi 3. An update restarts its network, which cuts the watch:
+
+```bash
+sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer
+```
+
+The pause lasts until the Pi restarts. If you do not reboot it, run the same command with `start` afterwards. In WSL:
 
 ```bash
 sleep 7200 && python3 -B -m deployment.watch_neutral 30
