@@ -488,6 +488,7 @@ class OnPi(Base):
         self.pi.needrestart.write_text("# edited\n")
         self.refused("Automatic updates can restart", self.pi.check, self.old.release)
         # Rollback repairs it too, even with nothing else to roll back.
+        self.set(pid=0, state="inactive")
         self.pass_test()
         self.pi.needrestart.write_text("# edited\n")
         self.assertIn("wrote", quiet(self.pi.rollback, self.old.commit))
