@@ -1,6 +1,6 @@
 # Install the new robot model on Pi 3
 
-**Not done yet.** Ask Leah before each part. Leah runs anything with `sudo`. SparX parked, motor power isolated.
+**Installed on 31 December 2026** from `cef27fd`. The steps below are for the next update. Ask Leah before each part. Leah runs anything with `sudo`. SparX parked, motor power isolated.
 
 This replaces only the `sparx_description` package in `~/sparx/ros2_ws` and restarts `sparx-description`. It does not touch the guard, the base service, the firmware, Pi 4, `/opt/sparx`, or any unit file. The other pending Pi 3 job, `install.py` (status row R5), is separate. Do it before or after, not in the same sitting, so a fault has one possible cause.
 
@@ -90,4 +90,4 @@ Still parked, motor power isolated.
 4. **Lidar and depth on a flat wall.** Face a bare wall 1 to 2 m away. The scan line should lie on the cloud. Then turn SparX about 30° by hand and look again: a gap that stays the same is a position error, one that grows sideways is an angle error.
 
    This one can go either way. The old camera-to-lidar offset was once lined up by eye, and the CAD puts the camera 22 mm further left and 12 mm higher relative to the lidar. **Tell Leah if the overlay is worse than before.** Do not adjust numbers to hide it.
-5. Ask Leah to measure from the lidar's centre to the front face of the base plate. CAD says 74.5 mm.
+5. **Lidar position by ruler.** With motor power off, push SparX square against a wall until both tracks touch. At the same place across SparX, measure level from the wall to the front of the lidar's round body, and from the wall to the front face of the base plate. The lidar number should be 46.7 mm bigger. That is the 74.5 mm to the lidar's centre less its 27.8 mm radius, and the tensioners do not affect it.
