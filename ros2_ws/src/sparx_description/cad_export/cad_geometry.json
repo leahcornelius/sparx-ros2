@@ -160,8 +160,8 @@
     "part": "Base plate:1"
   },
   "design": "SparX Rebuild - Hybrid",
-  "design_had_unsaved_changes": true,
-  "design_version": 61,
+  "design_had_unsaved_changes": false,
+  "design_version": 62,
   "floor_z": -0.037372655,
   "frame": "chassis_front: centre of the base plate front face, x forward, y left, z up",
   "length_unit": "m",
