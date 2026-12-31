@@ -1,0 +1,5 @@
+# How far each front wheel's tensioner bolt has moved back from the front end of
+# its slot, in mm. 0 is fully forward, as drawn in CAD. 8 is fully back.
+# Read when sparx-description starts. See "Track tensioner" in README.md.
+left_mm: 0
+right_mm: 0
