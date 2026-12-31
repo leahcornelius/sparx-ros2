@@ -44,6 +44,7 @@ Boxes for the tracks, base, body and head are in the URDF as `visual` and `colli
    ```
 
 4. Read `git diff`. It shows exactly what moved.
+5. If the lidar or camera moved, update the places in SparX Studio that keep their own copy: `LASER` in `sparx_control/plant.py`, `MOUNT` in `sparx_control/depth_camera.py`, the frames in `web/src/Inspector.tsx`, and `ORIGIN`, `HEIGHT` and `EYE` in `follow/`. Then read the camera calibration again, because it saves the camera position too. Everything else reads the positions live.
 
 **After the head redesign**, first update the names at the top of the exporter: `HEAD`, `CAMERA`, `LIDAR`, `NECK_JOINT`, and `IGNORED` (which lists `Face v2:1` as not part of SparX yet). Then follow the steps above, and put the new intended camera and lidar positions in `EXPECTED` and `test_distances_from_the_plate` in the test. A camera 20° down shows as a pitch of +0.349 on `camera_link`. `laser_frame` and `head_link` stay level. The test checks this with a made-up camera already.
 
