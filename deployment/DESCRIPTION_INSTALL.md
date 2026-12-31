@@ -8,7 +8,8 @@ This replaces only the `sparx_description` package in `~/sparx/ros2_ws` and rest
 
 - `sparx-description` runs `/opt/sparx/run.sh description`, which loads `~/sparx/ros2_ws/install/setup.bash` (`deployment/run.sh`). `monitor.py` then starts `ros2 launch sparx_description description.launch.py`.
 - On 20 December 2026 `~/sparx` was a Git checkout at `3564956` with a local change in `config/base.yaml`. **Do not reset, pull or clean it.** `~/sparx-robot` is a different checkout which nothing runs from.
-- **Not known:** which copy of `sparx_description` was built there, whether it is a link or its own Git checkout, and whether it was built with `--symlink-install`. Part 1 finds out. Stop if it differs from what Part 3 expects.
+- Read on 31 December 2026: `src/sparx_description` is a real folder with its own Git checkout of the old `leahcornelius/sparx_description` repository, at `d906b17`, built with `--symlink-install`. Its one local change, in `generated_geometry.xacro`, is comments and rounding. The backup keeps it.
+- Fast DDS shared memory belonging to `sparx` disappears from `/dev/shm` when the last SSH session ends (systemd's `RemoveIPC`). ROS programs run on Pi 3 itself then hear nothing from this service. Other machines are not affected. Set `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` when listening on Pi 3.
 
 ## 1. Look first (changes nothing)
 
@@ -42,7 +43,7 @@ On Pi 3, check the same checksum with `sha256sum ~/sparx-model-$C.tar`.
 
 ## 3. Build beside the running copy, then swap
 
-The new package is built and checked in its own folder first, so the running one is untouched if anything fails.
+The new package is built and checked in its own folder first. The running one is untouched.
 
 ```bash
 C=<commit>; set -o pipefail
@@ -55,49 +56,33 @@ cd ~/sparx-model-test && colcon build --packages-select sparx_description
 
 Expect `6`. Anything else, or an error, means stop. This also shows that Pi 3's own xacro version can read the file.
 
-Stop navigation, mapping, recordings and Studio's live map before the next block. Backups go outside the workspace, because colcon would find a second copy inside it.
+Copy [switch_description.sh](switch_description.sh) to Pi 3 as well. Then **Leah** runs it there, as `sparx` and without `sudo`:
 
 ```bash
-B=~/sparx-model-backup-$(date +%Y%m%dT%H%M%S); mkdir $B; echo $B
-cd ~/sparx/ros2_ws
-mv src/sparx_description $B/src
-cp -a install/sparx_description $B/install; cp -a build/sparx_description $B/build
-cp -a ~/sparx-model-test/src/sparx-model-$C src/sparx_description
-rm -r build/sparx_description install/sparx_description
-colcon build --packages-select sparx_description
+bash ~/switch_description.sh ~/sparx-model-test/src/sparx-model-<commit>
 ```
 
-If the build fails, roll back now. The service keeps running on what it already loaded.
-
-Leah:
-
-```bash
-sudo systemctl restart sparx-description
-systemctl status sparx-description --no-pager
-```
+It asks whether SparX is parked and isolated, saves the old model outside the workspace, builds the new one in place, restarts `sparx-description` and checks that it stays up for 20 seconds. If anything fails, or the connection drops, it puts the old model back. It prints the backup folder.
 
 ## Roll back
 
-Use the folder printed as `B`.
-
 ```bash
-cd ~/sparx/ros2_ws
-rm -r src/sparx_description
-rm -rf build/sparx_description install/sparx_description
-cp -a $B/src src/sparx_description; cp -a $B/install install/sparx_description; cp -a $B/build build/sparx_description
+bash ~/switch_description.sh --back ~/sparx-model-backup-<time>
 ```
 
-Then Leah runs `sudo systemctl restart sparx-description`. The changes to Studio's typed values must be rolled back with it, and RF2O, mapping and Nav2 restarted.
+Roll back any matching Studio change with it, and restart RF2O, mapping and Nav2.
 
 ## 4. Check on the robot
 
 Still parked, motor power isolated.
 
 1. **Restart what reads the mounting once:** Studio's live map (it starts RF2O) and Nav2. Start a **new** map. Do not continue one made before the change.
-2. **Frames.** Before starting the live map, in WSL with the robot's domain set, listening only:
+2. **Frames.** Before starting the live map, on Pi 3, listening only:
 
    ```bash
-   python3 ros2_ws/src/sparx_description/scripts/check_live_tf.py
+   source /opt/ros/jazzy/setup.bash
+   export ROS_DOMAIN_ID=42 FASTDDS_BUILTIN_TRANSPORTS=UDPv4
+   python3 -B ~/sparx-model-test/src/sparx-model-<commit>/scripts/check_live_tf.py
    ```
 
    Every line must say `ok`. `published 2 times` means another program also publishes that mount.
