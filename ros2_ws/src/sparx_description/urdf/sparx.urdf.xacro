@@ -1,12 +1,35 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="sparx">
   <xacro:arg name="use_sim_time" default="false"/>
-  <link name="base_footprint"/>
-  <link name="base_link"/>
-  <link name="head_link"/>
-  <link name="laser_frame"/>
-  <link name="camera_link"/>
+  <xacro:arg name="tensioner_file" default="$(find sparx_description)/config/tensioner.yaml"/>
 
-  <!-- Dynamic map->odom and odom->base_footprint are owned by SLAM/odometry. -->
-  <xacro:include filename="$(find sparx_description)/urdf/generated_geometry.xacro"/>
+  <!-- Track tensioners: mm back from fully forward, 0 to 8. -->
+  <xacro:property name="tensioner" value="${xacro.load_yaml('$(arg tensioner_file)')}"/>
+  <xacro:property name="left_mm" value="${tensioner['left_mm']}"/>
+  <xacro:property name="right_mm" value="${tensioner['right_mm']}"/>
+  <xacro:unless value="${0 &lt;= left_mm &lt;= 8 and 0 &lt;= right_mm &lt;= 8}">
+    ${xacro.fatal('Tensioner values must be from 0 to 8 mm')}
+  </xacro:unless>
+  <xacro:property name="left_back" value="${left_mm * 0.001}"/>
+  <xacro:property name="right_back" value="${right_mm * 0.001}"/>
+
+  <!-- One box as both visual and collision. "back" moves only its front face. -->
+  <xacro:macro name="box" params="name size xyz rpy:='0 0 0' back:=0">
+    <xacro:property name="s" value="${[float(v) for v in size.split()]}"/>
+    <xacro:property name="p" value="${[float(v) for v in xyz.split()]}"/>
+    <visual name="${name}">
+      <origin xyz="${p[0] - back/2} ${p[1]} ${p[2]}" rpy="${rpy}"/>
+      <geometry><box size="${s[0] - back} ${s[1]} ${s[2]}"/></geometry>
+      <material name="sparx_body"/>
+    </visual>
+    <collision name="${name}">
+      <origin xyz="${p[0] - back/2} ${p[1]} ${p[2]}" rpy="${rpy}"/>
+      <geometry><box size="${s[0] - back} ${s[1]} ${s[2]}"/></geometry>
+    </collision>
+  </xacro:macro>
+  <material name="sparx_body"><color rgba="0.45 0.55 0.65 0.6"/></material>
+
+  <!-- Links, fixed joints and boxes from CAD. SLAM and odometry own map->odom and
+       odom->base_footprint. The Orbbec driver owns everything below camera_link. -->
+  <xacro:include filename="generated_geometry.xacro"/>
 </robot>
